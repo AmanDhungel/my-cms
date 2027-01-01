@@ -212,8 +212,10 @@ get 404 (`route.ts:28-31`, `:34-35`).
   `csrfToken` (from 1.1, must match the cookie), `email`, `password`, optional `callbackUrl`,
   `redirect`.
 - Pre-checks (`route.ts:52-67`): non-string email/password → **422** `{error:"Validation failed",url}`;
-  body > 16 KiB treated as invalid (`:84`); **429** when `loginEmail` 5/15 min per email or `loginIp`
-  20/15 min per IP is exceeded (`src/lib/security/limits.ts:7-9`), `Retry-After` set.
+  body > 16 KiB treated as invalid (`:84`); **429** when `loginFailures` 5/15 min per email+IP or `loginEmail` 50/15 min per email
+  (both count failed attempts only), or `loginIp` 20/15 min per IP (every attempt), is exceeded
+  (`src/lib/security/limits.ts`, `src/lib/auth/login-throttle.ts`), `Retry-After` set. A successful sign-in
+  clears that email+IP's failures.
 - `authorize` (`src/lib/auth/verify-credentials.ts:17-56`, called from `src/auth.ts:17`): email via `credentialsSchema` (`src/lib/validations/auth.ts:73-76`),
   bcrypt compare (cost 12, `src/lib/auth/password.ts:4-15`) always runs; refuses unknown email,
   wrong password, `status:"removed"`, blocked account, blocked workspace — **all as the same
@@ -761,8 +763,8 @@ accounts are also refused per request by the guard's DB check, exactly as on the
 - Body `{ email: string, password: string, deviceName?: string ≤120 }` (strings only, else 422).
 - Same password check as the web — `verifyCredentials` (`src/lib/auth/verify-credentials.ts`), which the
   web's Auth.js `authorize` now calls too (`src/auth.ts`).
-- Same limits and buckets as the web sign-in: `loginEmail` 5 / 15 min per email, `loginIp` 20 / 15 min
-  per IP → **429** with `Retry-After`. Same audit rows (`login_succeeded|login_failed|login_rate_limited`).
+- Same limits and buckets as the web sign-in: `loginFailures` 5 / 15 min per email+IP and `loginEmail` 50 / 15 min
+  per email (failed attempts only), `loginIp` 20 / 15 min per IP (every attempt) → **429** with `Retry-After`. Same audit rows (`login_succeeded|login_failed|login_rate_limited`).
 - **200** `{ accessToken, refreshToken, expiresIn: 900, user: MeDTO }` (§19.5).
 - **401** `{ error: "Email or password is incorrect" }` for every refusal (wrong password, unknown email,
   removed, blocked account, blocked workspace).

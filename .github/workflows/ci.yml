@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      # Route types (RouteContext / PageProps) are generated, not committed.
+      - name: Generate route types
+        run: npx next typegen
+
+      - name: Type-check
+        run: npx tsc --noEmit -p .
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Unit tests
+        run: npm test
+
+      # Every page renders on demand, so the build needs no database: the
+      # address below is deliberately unreachable.
+      - name: Build
+        run: npx next build
+        env:
+          MONGODB_URI: mongodb://127.0.0.1:1/ci
+          AUTH_SECRET: ci-build-only-placeholder-not-a-real-secret
+          NEXT_TELEMETRY_DISABLED: 1
+
+      - name: Dependency audit
+        run: npm audit --omit=dev --audit-level=high
