@@ -3,6 +3,7 @@ import type { NextRequest } from "next/server"
 import { handleApiError, HttpError, ok, readJson } from "@/lib/api-response"
 import { requireRole } from "@/lib/auth/guards"
 import { logActivity } from "@/lib/activity"
+import { isDuplicateKey } from "@/lib/attendance"
 import { connectToDatabase } from "@/lib/mongodb"
 import { weekFrom, weekStart } from "@/lib/operations"
 import { dayKeyInZone } from "@/lib/time"
@@ -84,22 +85,42 @@ export async function POST(request: Request) {
     // An off or leave day carries no hours, whatever the form sent.
     const keepsHours = values.kind !== "off" && values.kind !== "leave"
 
-    const entry = await Schedule.findOneAndUpdate(
-      { user: member._id, day: values.day },
-      {
-        $set: {
-          business: viewer.businessId,
-          user: member._id,
-          day: values.day,
-          kind: values.kind,
-          startTime: keepsHours ? values.startTime : undefined,
-          endTime: keepsHours ? values.endTime : undefined,
-          note: values.note,
-          createdBy: viewer.id,
+    // Keyed by workspace as well: without it, rostering someone who moved
+    // here would find — and rewrite — the row their old workspace kept.
+    const key = { business: viewer.businessId, user: member._id, day: values.day }
+    const write = () =>
+      Schedule.findOneAndUpdate(
+        key,
+        {
+          $set: {
+            ...key,
+            kind: values.kind,
+            startTime: keepsHours ? values.startTime : undefined,
+            endTime: keepsHours ? values.endTime : undefined,
+            note: values.note,
+            createdBy: viewer.id,
+          },
         },
-      },
-      { upsert: true, new: true, setDefaultsOnInsert: true }
-    ).orFail()
+        { upsert: true, new: true, setDefaultsOnInsert: true }
+      ).orFail()
+
+    let entry
+    try {
+      entry = await write()
+    } catch (error) {
+      if (!isDuplicateKey(error)) throw error
+      // A racing save of the same cell won the insert: this one is an edit.
+      if (await Schedule.exists(key)) {
+        entry = await write()
+      } else {
+        // Until scripts/migrate-attendance-keys.mjs drops the old (user, day)
+        // index, the day is still held by their previous workspace's row.
+        throw new HttpError(
+          409,
+          `${member.name} is rostered for ${values.day} in another workspace`
+        )
+      }
+    }
 
     await logActivity({
       businessId: viewer.businessId,

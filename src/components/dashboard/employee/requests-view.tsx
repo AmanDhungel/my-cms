@@ -11,6 +11,7 @@ import {
 } from "@/components/dashboard/employee/screen"
 import { CardsSkeleton } from "@/components/dashboard/skeletons"
 import { PlusIcon } from "@/components/dashboard/nav-icons"
+import { money } from "@/lib/billing"
 import { useRequests } from "@/lib/queries"
 import type { RequestDTO } from "@/models/request"
 import type { RequestStatus } from "@/lib/work-constants"
@@ -153,7 +154,8 @@ function headline(request: RequestDTO) {
       : `Leave ${longDate(request.startDate)} – ${longDate(request.endDate)}`
   }
   if (request.kind === "advance" && request.amount !== null) {
-    return `Advance of ${request.amount.toLocaleString()}`
+    // The same grouping as every other amount, whatever the phone's locale.
+    return `Advance of ${money(request.amount)}`
   }
   return "Material needed"
 }

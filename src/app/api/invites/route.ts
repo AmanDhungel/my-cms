@@ -25,10 +25,15 @@ export async function GET() {
     const owner = await requireRole("owner", "supervisor")
     await connectToDatabase()
 
+    // Live ones only: an expired link can't be used, and re-inviting the
+    // address replaces it. Bounded, since nothing else removes them.
     const invites = await Invite.find({
       business: owner.businessId,
       acceptedAt: { $exists: false },
-    }).sort({ createdAt: -1 })
+      expiresAt: { $gt: new Date() },
+    })
+      .sort({ createdAt: -1 })
+      .limit(200)
 
     return ok({ invites: invites.map(toInviteDTO) })
   } catch (error) {

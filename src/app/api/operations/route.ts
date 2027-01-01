@@ -22,6 +22,11 @@ import {
 
 export const runtime = "nodejs"
 
+/** A safety ceiling on scheduled work, far past any real list. */
+const MAX_OPEN = 2000
+/** Closed entries sent along, most recent first. */
+const CLOSED_SHOWN = 300
+
 /**
  * One kind's list, or every kind at once when no `kind` is given — which is
  * what the calendar asks for. Owners and supervisors both; this is the work
@@ -55,12 +60,30 @@ export async function GET(request: NextRequest) {
       }
     }
 
-    const entries = await Operation.find(filter)
-      .sort({ startAt: 1 })
-      .limit(500)
-      .populate(OPERATION_POPULATE)
+    /*
+     * Everything still scheduled, always — capping the whole list by start
+     * date used to keep the 500 oldest and drop what is coming up. Done and
+     * cancelled entries are history, so only the most recent come along;
+     * `counts` says how many there are in all.
+     */
+    const within = (extra: Record<string, unknown>) => ({ $and: [filter, extra] })
+    const [open, closed, done, cancelled] = await Promise.all([
+      Operation.find(within({ status: "scheduled" }))
+        .sort({ startAt: 1 })
+        .limit(MAX_OPEN)
+        .populate(OPERATION_POPULATE),
+      Operation.find(within({ status: { $in: ["done", "cancelled"] } }))
+        .sort({ startAt: -1 })
+        .limit(CLOSED_SHOWN)
+        .populate(OPERATION_POPULATE),
+      Operation.countDocuments(within({ status: "done" })),
+      Operation.countDocuments(within({ status: "cancelled" })),
+    ])
 
-    return ok({ operations: entries.map(toOperationDTO) })
+    return ok({
+      operations: [...open, ...closed].map(toOperationDTO),
+      counts: { scheduled: open.length, done, cancelled },
+    })
   } catch (error) {
     return handleApiError(error)
   }

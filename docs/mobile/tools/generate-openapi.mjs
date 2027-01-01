@@ -639,10 +639,10 @@ op("post", "/api/auth/callback/credentials", {
   extraResponses: {
     302: { description: "Auth.js redirect (success -> callbackUrl, failure -> /login?error=CredentialsSignin) unless redirect=false" },
     422: { description: "email/password not strings", content: { "application/json": { schema: ref("AuthRefusal", R.authRefusal, "output") } } },
-    429: { description: "loginEmail 5/15 min or loginIp 20/15 min", content: { "application/json": { schema: ref("AuthRefusal", R.authRefusal, "output") } } },
+    429: { description: "loginFailures 5/15 min per email+IP, loginEmail 50/15 min (failed attempts only), or loginIp 20/15 min", content: { "application/json": { schema: ref("AuthRefusal", R.authRefusal, "output") } } },
   },
   errors: [404],
-  rateLimit: "loginEmail 5 / 15 min per email; loginIp 20 / 15 min per IP (src/lib/security/limits.ts:7-9)",
+  rateLimit: "loginFailures 5 / 15 min per email+IP (failed attempts only), loginEmail 50 / 15 min per email (failed attempts only), loginIp 20 / 15 min per IP (every attempt) (src/lib/security/limits.ts)",
   sideEffects: ["activity: login_succeeded | login_failed | login_rate_limited (route.ts:65,77)"],
   note: "Not in the proxy matcher, so no Origin check; Auth.js' own double-submit CSRF token applies. Web-cookie flow; see backend-gaps.md for the proposed token login.",
 })
@@ -660,7 +660,7 @@ op("post", "/api/mobile/auth/login", {
   source: "src/app/api/mobile/auth/login/route.ts:30-67; password check src/lib/auth/verify-credentials.ts:17-56", roles: "public",
   body: ["MobileLoginRequest", mobileLoginSchema], ok: { 200: ["MobileLoginResponse", R.mobileLogin] },
   errors: [400, 401, 413, 422, 429, 500],
-  rateLimit: "loginEmail 5 / 15 min per email + loginIp 20 / 15 min per IP — the same buckets as the web sign-in. " + MOBILE_UNAUTH,
+  rateLimit: "loginFailures 5 / 15 min per email+IP (failed attempts only), loginEmail 50 / 15 min per email (failed attempts only), loginIp 20 / 15 min per IP (every attempt) — the same buckets as the web sign-in. " + MOBILE_UNAUTH,
   note: "401 {error:'Email or password is incorrect'} for every refusal: wrong password, unknown email, removed, blocked account, blocked workspace.",
   sideEffects: ["MobileSession row (refresh hash, new family)", "activity login_succeeded | login_failed | login_rate_limited (known accounts)"],
 })

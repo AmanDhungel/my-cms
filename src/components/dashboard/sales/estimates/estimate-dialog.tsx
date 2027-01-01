@@ -36,12 +36,15 @@ import {
   useInventoryItems,
   useSaveEstimate,
 } from "@/lib/queries"
+import { useUnsavedGuard } from "@/lib/use-unsaved-guard"
 import { estimateSchema } from "@/lib/validations/estimates"
 import type { BillSource } from "@/lib/work-constants"
 import type { CustomerDTO } from "@/models/customer"
 import type { EstimateDTO } from "@/models/estimate"
 
 type Errors = Partial<Record<string, string>>
+
+const DISCARD = "Discard your changes to this estimate?"
 
 /**
  * A new estimate, or changes to one. The same line editor as a sale
@@ -63,14 +66,33 @@ export function EstimateDialog({
   today: string
   onSaved?: (estimate: EstimateDTO) => void
 }) {
+  /*
+   * Escape and a click outside close the dialog without going through the
+   * body's own Cancel button, so the body lends the dialog its check: with
+   * unsaved changes, closing asks first.
+   */
+  const mayCloseRef = React.useRef<() => boolean>(() => true)
+
   return (
-    <Dialog open={open} onOpenChange={(next) => (next ? null : onClose())}>
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!next && mayCloseRef.current()) onClose()
+      }}
+    >
       <DialogContent
         overlayClassName={emsDialogOverlay}
         className={cn(emsDialogContent, "max-h-[92vh] overflow-y-auto p-5 sm:max-w-[880px] sm:p-6")}
       >
         {open ? (
-          <Body onClose={onClose} editing={editing ?? null} vatRate={vatRate} today={today} onSaved={onSaved} />
+          <Body
+            onClose={onClose}
+            mayCloseRef={mayCloseRef}
+            editing={editing ?? null}
+            vatRate={vatRate}
+            today={today}
+            onSaved={onSaved}
+          />
         ) : null}
       </DialogContent>
     </Dialog>
@@ -79,12 +101,14 @@ export function EstimateDialog({
 
 function Body({
   onClose,
+  mayCloseRef,
   editing,
   vatRate,
   today,
   onSaved,
 }: {
   onClose: () => void
+  mayCloseRef: React.RefObject<() => boolean>
   editing: EstimateDTO | null
   vatRate: number
   today: string
@@ -140,6 +164,7 @@ function Body({
       today={today}
       onBack={editing ? undefined : () => setSource(null)}
       onClose={onClose}
+      mayCloseRef={mayCloseRef}
       onSaved={onSaved}
     />
   )
@@ -152,6 +177,7 @@ function Editor({
   today,
   onBack,
   onClose,
+  mayCloseRef,
   onSaved,
 }: {
   source: BillSource
@@ -160,6 +186,7 @@ function Editor({
   today: string
   onBack?: () => void
   onClose: () => void
+  mayCloseRef: React.RefObject<() => boolean>
   onSaved?: (estimate: EstimateDTO) => void
 }) {
   const fromInventory = source === "inventory"
@@ -183,6 +210,26 @@ function Editor({
   const [note, setNote] = React.useState(editing?.note ?? "")
   const [errors, setErrors] = React.useState<Errors>({})
   const [newParty, setNewParty] = React.useState(false)
+
+  // Anything changed since it opened, measured against how it opened.
+  const snapshot = JSON.stringify({ customerId, customer, lines, groups, withVat, validUntil, note })
+  const [opened] = React.useState(snapshot)
+  const dirty = snapshot !== opened
+
+  useUnsavedGuard(dirty, DISCARD)
+
+  function requestClose() {
+    if (dirty && !window.confirm(DISCARD)) return false
+    return true
+  }
+
+  React.useEffect(() => {
+    mayCloseRef.current = requestClose
+    // Back on the kind picker there is nothing left to lose.
+    return () => {
+      mayCloseRef.current = () => true
+    }
+  })
 
   const stock = useInventoryItems(fromInventory)
   const customers = useCustomers()
@@ -271,7 +318,14 @@ function Editor({
             {fromInventory ? "from inventory" : "custom"}
           </span>
           {onBack ? (
-            <button type="button" onClick={onBack} className="text-p-600 text-[12.5px] font-semibold">
+            <button
+              type="button"
+              onClick={() => {
+                // Switching kind starts the lines again from nothing.
+                if (requestClose()) onBack()
+              }}
+              className="text-p-600 text-[12.5px] font-semibold"
+            >
               change
             </button>
           ) : null}
@@ -405,7 +459,9 @@ function Editor({
         <div className="flex flex-wrap gap-2">
           <button
             type="button"
-            onClick={onClose}
+            onClick={() => {
+              if (requestClose()) onClose()
+            }}
             className="border-n-300 text-n-700 hover:bg-n-100 rounded-md border bg-white px-4 py-2.5 text-sm font-semibold"
           >
             Cancel

@@ -1,5 +1,3 @@
-import { Types } from "mongoose"
-
 import { fail, handleApiError, HttpError, ok, readJson } from "@/lib/api-response"
 import { requireRole } from "@/lib/auth/guards"
 import { logActivity } from "@/lib/activity"
@@ -17,12 +15,13 @@ import { checkInSchema } from "@/lib/validations/work"
 import { getWorkspace } from "@/lib/workspace"
 import { CheckIn, toCheckInDTO } from "@/models/check-in"
 import { toAttendanceDTO } from "@/models/attendance"
-import { toTicketDTO } from "@/models/ticket"
+import { Ticket, toTicketDTO } from "@/models/ticket"
 import { User } from "@/models/user"
 import { enforceLimit } from "@/lib/security/rate-limit"
 
 export const runtime = "nodejs"
 
+const ALREADY_IN = "You're already checked in to this ticket"
 
 /**
  * Arrival at a ticket. The distance is measured here, never in the browser —
@@ -68,13 +67,14 @@ export async function POST(
     }
 
     // Per person, not per ticket: with a crew on one job, someone else being
-    // on site says nothing about whether you are.
+    // on site says nothing about whether you are. This is the friendly early
+    // answer; the conditional write below is the guard that actually holds.
     if (
       (ticket.openCheckIns ?? []).some(
         (entry) => String(entry.user) === viewer.id
       )
     ) {
-      throw new HttpError(409, "You're already checked in to this ticket")
+      throw new HttpError(409, ALREADY_IN)
     }
 
     const distanceM = distanceInMetres(
@@ -113,29 +113,69 @@ export async function POST(
       )
     }
 
-    const entry = await CheckIn.create({
-      business: ticket.business,
-      ticket: ticket._id,
-      user: viewer.id,
-      type: "in",
-      at,
-      lat: values.lat,
-      lng: values.lng,
-      accuracyM: values.accuracyM,
-      distanceM,
-      insideFence,
-      reason: insideFence ? undefined : values.reason,
-      ...(overtime.overtime
-        ? { overtime: true, overtimeReason: values.overtimeReason }
-        : {}),
-    })
+    /*
+     * One conditional write is the double-tap guard: it only matches while
+     * this person has no open visit here and the ticket is still open, so of
+     * two taps landing together exactly one gets through. Nothing else —
+     * the check-in record, attendance, the log — is written unless it did.
+     */
+    const opened = await Ticket.findOneAndUpdate(
+      {
+        _id: ticket._id,
+        business: ticket.business,
+        status: { $nin: ["done", "cancelled"] },
+        "openCheckIns.user": { $ne: viewer.id },
+      },
+      { $push: { openCheckIns: { user: viewer.id, at } } },
+      { new: true }
+    )
 
-    ticket.openCheckIns.push({ user: new Types.ObjectId(viewer.id), at })
-    if (ticket.status === "pending" || ticket.status === "blocked") {
-      ticket.status = "in_progress"
-      ticket.blockedReason = undefined
+    if (!opened) {
+      const now = await Ticket.findById(ticket._id).select("status")
+      throw new HttpError(
+        409,
+        now?.status === "done" || now?.status === "cancelled"
+          ? "That ticket is already closed"
+          : ALREADY_IN
+      )
     }
-    await ticket.save()
+
+    // Arriving starts the work. Guarded on the state it moves from, so a
+    // review or sign-off landing at the same moment isn't undone.
+    const started = await Ticket.findOneAndUpdate(
+      { _id: ticket._id, status: { $in: ["pending", "blocked"] } },
+      { $set: { status: "in_progress" }, $unset: { blockedReason: 1 } },
+      { new: true }
+    )
+    const live = started ?? opened
+
+    let entry
+    try {
+      entry = await CheckIn.create({
+        business: ticket.business,
+        ticket: ticket._id,
+        user: viewer.id,
+        type: "in",
+        at,
+        lat: values.lat,
+        lng: values.lng,
+        accuracyM: values.accuracyM,
+        distanceM,
+        insideFence,
+        reason: insideFence ? undefined : values.reason,
+        ...(overtime.overtime
+          ? { overtime: true, overtimeReason: values.overtimeReason }
+          : {}),
+      })
+    } catch (error) {
+      // Without its record the visit can't be shown or closed properly, so
+      // the open entry is taken back off rather than left behind.
+      await Ticket.updateOne(
+        { _id: ticket._id },
+        { $pull: { openCheckIns: { user: viewer.id, at } } }
+      )
+      throw error
+    }
 
     const attendance = await markArrival({
       businessId: ticket.business,
@@ -152,7 +192,7 @@ export async function POST(
       await attendance.save()
     }
 
-    await ticket.populate([
+    await live.populate([
       { path: "assignees", select: "name" },
       { path: "project", select: "name" },
     ])
@@ -186,7 +226,7 @@ export async function POST(
 
     return ok(
       {
-        ticket: toTicketDTO(ticket, viewer.id),
+        ticket: toTicketDTO(live, viewer.id),
         checkIn: toCheckInDTO(entry),
         attendance: toAttendanceDTO(attendance),
       },

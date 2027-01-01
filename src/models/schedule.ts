@@ -39,9 +39,11 @@ const scheduleSchema = new Schema(
   { timestamps: true }
 )
 
-// One row per person per day — rostering someone twice is a mistake, not a
-// second shift, and the index is what makes saving idempotent.
-scheduleSchema.index({ user: 1, day: 1 }, { unique: true })
+// One row per person per day in a workspace — rostering someone twice is a
+// mistake, not a second shift, and the index is what makes saving
+// idempotent. It replaced a unique { user, day } that reached across
+// workspaces; scripts/migrate-attendance-keys.mjs drops that one.
+scheduleSchema.index({ business: 1, user: 1, day: 1 }, { unique: true })
 scheduleSchema.index({ business: 1, day: 1 })
 
 export type ScheduleDocument = InferSchemaType<typeof scheduleSchema>

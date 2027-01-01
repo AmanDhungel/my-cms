@@ -1,13 +1,12 @@
 import { NextRequest } from "next/server"
 
 import { handlers } from "@/auth";
-import { logActivity } from "@/lib/activity";
 import { fail } from "@/lib/api-response";
-import { connectToDatabase } from "@/lib/mongodb";
+import { auditLogin, findLoginAccount } from "@/lib/auth/login-audit";
+import { loginRefusal, recordLoginFailure, recordLoginSuccess } from "@/lib/auth/login-throttle";
 import { clientIp } from "@/lib/security/client-ip";
-import { limitBy, tooManyMessage } from "@/lib/security/rate-limit";
+import { tooManyMessage } from "@/lib/security/rate-limit";
 import { isTenantRequest } from "@/lib/tenancy";
-import { User } from "@/models/user";
 
 // Mongoose and bcrypt need the Node.js runtime.
 export const runtime = "nodejs";
@@ -20,8 +19,11 @@ export const runtime = "nodejs";
  *
  * - input typing: email and password must be strings (an object such as
  *   {"$ne": null} is a 422 before Auth.js or any query sees it);
- * - rate limits: 5 attempts per email and 20 per IP, per 15 minutes (429 +
- *   Retry-After, with a `url` the Auth.js client can read);
+ * - rate limits (lib/auth/login-throttle.ts): 5 failures per email and IP
+ *   together, 50 per email from anywhere and 20 attempts per IP, per 15
+ *   minutes (429 + Retry-After, with a `url` the Auth.js client can read).
+ *   Failures are counted after the password check, so nobody can lock
+ *   someone else out by guessing at their address;
  * - an audit trail of successes, failures and rate-limited attempts for
  *   known accounts. Passwords are never logged.
  */
@@ -54,28 +56,26 @@ export async function POST(request: NextRequest) {
   }
 
   const email = body.email.trim().toLowerCase();
-  const [byEmail, byIp] = await Promise.all([
-    limitBy("loginEmail", email),
-    limitBy("loginIp", clientIp(request.headers)),
-  ]);
-  const account = await findAccount(email);
+  const ip = clientIp(request.headers);
+  const [retryAfter, account] = await Promise.all([loginRefusal(email, ip), findLoginAccount(email)]);
 
-  if (!byEmail.ok || !byIp.ok) {
-    const retryAfter = Math.max(byEmail.ok ? 0 : byEmail.retryAfter, byIp.ok ? 0 : byIp.retryAfter);
-    if (account) void audit(account, "login_rate_limited");
+  if (retryAfter !== null) {
+    if (account) void auditLogin(account, "login_rate_limited");
     return refuse(429, tooManyMessage(retryAfter), "RateLimited", { "Retry-After": String(retryAfter) });
   }
 
   const response = await handlers.POST(
     new NextRequest(request.url, { method: "POST", headers: request.headers, body: text })
   );
-  if (account) {
-    // A session cookie in the answer is the only sign of a successful sign-in.
-    const signedIn = response.headers
-      .getSetCookie()
-      .some((cookie) => /authjs\.session-token=[^;]+/.test(cookie));
-    void audit(account, signedIn ? "login_succeeded" : "login_failed");
-  }
+  // A session cookie in the answer is the only sign of a successful sign-in.
+  const signedIn = response.headers
+    .getSetCookie()
+    .some((cookie) => /authjs\.session-token=[^;]+/.test(cookie));
+  // Counted before answering, so the next attempt already sees it. Only a
+  // failure counts; forgetting earlier typos must never cost a sign-in.
+  if (signedIn) await recordLoginSuccess(email, ip).catch(() => undefined);
+  else await recordLoginFailure(email, ip);
+  if (account) void auditLogin(account, signedIn ? "login_succeeded" : "login_failed");
   return response;
 }
 
@@ -90,29 +90,4 @@ function parseCredentials(text: string, type: string): Record<string, unknown> |
   } catch {
     return null;
   }
-}
-
-async function findAccount(email: string) {
-  try {
-    await connectToDatabase();
-    return await User.findOne({ email }).select("_id name business").lean();
-  } catch {
-    return null;
-  }
-}
-
-function audit(
-  account: { _id: unknown; name?: string; business?: unknown },
-  action: "login_succeeded" | "login_failed" | "login_rate_limited"
-) {
-  return logActivity({
-    businessId: account.business as never,
-    action,
-    actorId: account._id as never,
-    actorName: account.name ?? "",
-    subject: account.name ?? "",
-    targetKind: "account",
-    targetId: account._id as never,
-    href: "/dashboard/people",
-  });
 }

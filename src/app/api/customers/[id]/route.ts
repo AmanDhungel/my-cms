@@ -5,7 +5,11 @@ import { assertCanDeleteRecord } from "@/lib/auth/permissions"
 import { sameText } from "@/lib/inventory"
 import { connectToDatabase } from "@/lib/mongodb"
 import { customerSchema } from "@/lib/validations/customers"
+import { Bill } from "@/models/bill"
 import { Customer, toCustomerDTO } from "@/models/customer"
+import { Estimate } from "@/models/estimate"
+import { Expense } from "@/models/expense"
+import { Payment } from "@/models/payment"
 
 export const runtime = "nodejs"
 
@@ -52,8 +56,10 @@ export async function PATCH(
 }
 
 /**
- * Removes the record. Bills raised for them are untouched — each carries its
- * own copy of the name and address, so the paper stays true.
+ * Removes the record — only while nothing points at it. A party with bills,
+ * payments, purchases or estimates has a balance read from those rows (lib/
+ * khata.ts); deleting it would drop that balance from every total without a
+ * word, so the answer is a 409 that says what is in the way.
  */
 export async function DELETE(
   _request: Request,
@@ -67,8 +73,43 @@ export async function DELETE(
 
     await connectToDatabase()
 
+    const existing = await Customer.findOne({ _id: id, business: viewer.businessId })
+    if (!existing) throw new HttpError(404, "That customer doesn't exist")
+
+    const business = viewer.businessId
+    const [bills, payments, expenses, estimates] = await Promise.all([
+      // Raised for them, or — before they were saved — under their name,
+      // which is how the khata finds a bill with no reference.
+      Bill.countDocuments({
+        business,
+        $or: [
+          { customerRef: existing._id },
+          { customerRef: null, "customer.name": sameText(existing.name) },
+        ],
+      }),
+      Payment.countDocuments({ business, partyRef: existing._id }),
+      Expense.countDocuments({ business, partyRef: existing._id }),
+      Estimate.countDocuments({ business, customerRef: existing._id }),
+    ])
+    const inUse = (
+      [
+        [bills, "bill", "bills"],
+        [payments, "payment", "payments"],
+        [expenses, "purchase or expense", "purchases or expenses"],
+        [estimates, "estimate", "estimates"],
+      ] as const
+    )
+      .filter(([count]) => count > 0)
+      .map(([count, one, many]) => `${count} ${count === 1 ? one : many}`)
+    if (inUse.length > 0) {
+      throw new HttpError(
+        409,
+        `${existing.name} has ${inUse.join(", ")} on record, and their balance is worked out from those. Keep the party — edit its details instead.`
+      )
+    }
+
     const customer = await Customer.findOneAndDelete({
-      _id: id,
+      _id: existing._id,
       business: viewer.businessId,
     })
 

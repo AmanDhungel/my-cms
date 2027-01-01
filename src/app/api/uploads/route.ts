@@ -155,6 +155,9 @@ export async function DELETE(request: Request) {
   if (!bearer.claims && !isSameOrigin(request.method, request.headers)) return fail(CROSS_ORIGIN_MESSAGE, 403)
   try {
     const viewer = await requireRole("owner", "supervisor", "employee")
+    // The proxy's per-session write limit never sees this route, so it
+    // counts its own deletes per user.
+    await enforceLimit("uploadDeletes", viewer.id)
     const { urls } = deleteUploadSchema.parse(await readJson(request))
 
     // Scoped on the parsed key, not the URL text: a query string is dropped

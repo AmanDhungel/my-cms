@@ -4,8 +4,9 @@ import { cache } from "react"
 import { auth } from "@/auth"
 import { isStaleSession } from "@/lib/auth/guards"
 import { loadMembership, rememberWorkspace } from "@/lib/auth/membership"
+import { isSuperAdmin } from "@/lib/auth/super-admin"
 import { connectToDatabase } from "@/lib/mongodb"
-import type { UserRole } from "@/models/user"
+import { User, type UserRole } from "@/models/user"
 
 export type PageViewer = {
   id: string
@@ -84,4 +85,32 @@ async function loadViewerUncached(): Promise<PageViewer> {
   }
   rememberWorkspace(viewer, business)
   return viewer
+}
+
+/**
+ * The page-level counterpart to requireSuperAdmin (lib/auth/guards.ts), for
+ * /admin and /choose: the email read from the row and checked against the
+ * environment, and the session refused once a password change has ended it.
+ * Blind to blocked and removed status for the same reason as the API guard.
+ */
+export async function requireSuperAdminPage(): Promise<{ name: string; email: string }> {
+  const session = await auth()
+
+  if (!session?.user?.id) {
+    redirect("/login")
+  }
+
+  await connectToDatabase()
+
+  const me = await User.findById(session.user.id).select("name email sessionsValidAfter")
+
+  if (!me || !isSuperAdmin(me.email)) {
+    redirect("/dashboard")
+  }
+
+  if (isStaleSession(session.user.signedInAt, me.sessionsValidAfter)) {
+    redirect("/login")
+  }
+
+  return { name: me.name, email: me.email }
 }

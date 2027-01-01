@@ -169,6 +169,14 @@ const ticketSchema = new Schema(
     checkedOutAt: { type: Date },
 
     /**
+     * Set when archiving its project cancelled it, so reopening the project
+     * can bring back exactly those — and not a ticket somebody cancelled on
+     * purpose. Absent everywhere else, including on tickets an archive
+     * cancelled before this existed.
+     */
+    cancelledWithProject: { type: Boolean },
+
+    /**
      * Photos of the finished work, in the order they were added. Each person
      * has up to MAX_TICKET_PHOTOS_EACH; an employee sending a ticket for
      * review must have at least one. Absent on older tickets — no migration.

@@ -1,3 +1,4 @@
+import type { NextRequest } from "next/server"
 import mongoose from "mongoose"
 
 import { handleApiError, HttpError, ok, readJson } from "@/lib/api-response"
@@ -7,7 +8,8 @@ import { fromPaisa, toPaisa } from "@/lib/allocations"
 import { resolveAllocations, writeAllocations } from "@/lib/allocations-server"
 import { connectToDatabase } from "@/lib/mongodb"
 import { dayKeyInZone, dayRangeInZone } from "@/lib/time"
-import { paidByBill } from "@/lib/payments"
+import { ownParty } from "@/lib/money-refs"
+import { paidForBills, salesSummary } from "@/lib/payments"
 import { billSchema } from "@/lib/validations/sales"
 import { getWorkspace } from "@/lib/workspace"
 import { Bill, toBillDTO } from "@/models/bill"
@@ -18,29 +20,61 @@ import { Estimate } from "@/models/estimate"
 
 export const runtime = "nodejs"
 
-/** The bills this workspace has raised, newest first. */
-export async function GET() {
+const LIMIT = 200
+
+/**
+ * The bills this workspace has raised, newest first — the latest 200, with
+ * `summary` worked out over all of them so the totals never stop at the page.
+ *
+ *   ?open=1   only bills still owing (unpaid or on a cheque, something due),
+ *             however old — the payment form's bill picker
+ *   ?q=       bills whose number or customer name contains this
+ */
+export async function GET(request: NextRequest) {
   try {
     const viewer = await requireRole("owner", "supervisor")
     await connectToDatabase()
 
-    const [bills, paid, business] = await Promise.all([
-      Bill.find({ business: viewer.businessId }).sort({ createdAt: -1 }).limit(200),
-      // What has actually been received against each one, so a bill paid in
-      // instalments shows what is left rather than just "unpaid".
-      paidByBill(viewer.businessId),
+    const params = request.nextUrl.searchParams
+    const open = params.get("open") === "1"
+    const q = (params.get("q") ?? "").trim().slice(0, 80)
+
+    const filter: Record<string, unknown> = { business: viewer.businessId }
+    if (open) {
+      filter.status = "issued"
+      filter.payment = { $in: ["unpaid", "cheque"] }
+    }
+    if (q) {
+      const contains = new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i")
+      filter.$or = [{ number: contains }, { "customer.name": contains }]
+    }
+
+    const [found, business, summary] = await Promise.all([
+      Bill.find(filter).sort({ createdAt: -1 }).limit(open ? 1000 : LIMIT),
       getWorkspace(viewer),
+      open || q ? Promise.resolve(null) : salesSummary(viewer.businessId),
     ])
+    // What has actually been received against each one, so a bill paid in
+    // instalments shows what is left rather than just "unpaid".
+    const paid = await paidForBills(
+      viewer.businessId,
+      found.map((bill) => bill._id)
+    )
     // For the due date and the Paid / Partly paid / Unpaid / Overdue chip.
     const context = {
       timeZone: business.timeZone,
       today: dayKeyInZone(new Date(), business.timeZone),
     }
 
+    let bills = found.map((bill) =>
+      toBillDTO(bill, paid.get(String(bill._id)) ?? 0, context)
+    )
+    // Open means something is still to come in, not just the flag.
+    if (open) bills = bills.filter((bill) => bill.due > 0).slice(0, LIMIT)
+
     return ok({
-      bills: bills.map((bill) =>
-        toBillDTO(bill, paid.get(String(bill._id)) ?? 0, context)
-      ),
+      bills,
+      ...(summary ? { summary, truncated: summary.count > bills.length } : {}),
     })
   } catch (error) {
     return handleApiError(error)
@@ -62,6 +96,8 @@ export async function POST(request: Request) {
 
     const business = await getWorkspace(viewer)
     const vatRate = values.withVat ? business.vatRate : 0
+    // An id from a request is a claim until it is found in this workspace.
+    const customerRef = await ownParty(viewer.businessId, values.customerId)
 
     type Line = {
       item?: mongoose.Types.ObjectId
@@ -249,7 +285,7 @@ export async function POST(request: Request) {
               business: viewer.businessId,
               number,
               source: values.source,
-              customerRef: values.customerId,
+              customerRef,
               customer: {
                 name: values.customer.name,
                 phone: values.customer.phone,
@@ -262,6 +298,9 @@ export async function POST(request: Request) {
               ...totals,
               note: values.note,
               payment: paymentFlag,
+              // Paid by the money taken just below, so it reopens if that
+              // payment is later deleted (lib/payments.ts syncBillPayment).
+              settledByPayments: paymentFlag === "paid" || undefined,
               // A cheque number means nothing on a bill settled another way.
               chequeNo:
                 values.payment === "cheque" ? values.chequeNo : undefined,
@@ -306,7 +345,7 @@ export async function POST(request: Request) {
                 business: viewer.businessId,
                 direction: "in",
                 party: values.customer.name,
-                partyRef: values.customerId,
+                partyRef: customerRef,
                 account: receivedAllocation.account,
                 allocated: receivedAllocation.allocated || undefined,
                 amount: fromPaisa(receivedPaisa),

@@ -2,6 +2,7 @@ import type { NextRequest } from "next/server"
 import { z } from "zod"
 
 import { handleApiError, ok, readJson } from "@/lib/api-response"
+import { logAdminAction } from "@/lib/auth/admin-audit"
 import { requireSuperAdmin } from "@/lib/auth/guards"
 import { isSuperAdmin, SUPER_ADMIN_ADDRESS_MESSAGE } from "@/lib/auth/super-admin"
 import { connectToDatabase } from "@/lib/mongodb"
@@ -45,6 +46,14 @@ export async function POST(request: NextRequest) {
       tokenHash,
       invitedBy: admin.id,
       expiresAt: new Date(Date.now() + WORKSPACE_INVITE_TTL_MS),
+    })
+
+    await logAdminAction(admin, {
+      action: "workspace_invite_created",
+      targetKind: "workspace_invite",
+      targetId: invite._id,
+      targetLabel: invite.email ?? invite.businessName ?? "open link",
+      after: "pending",
     })
 
     return ok(

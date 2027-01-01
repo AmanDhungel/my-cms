@@ -1,4 +1,10 @@
-import { dayKeyInZone, minutesIntoDay, parseShift } from "@/lib/time"
+import {
+  addDaysToKey,
+  dayKeyInZone,
+  minutesIntoDay,
+  parseShift,
+  shiftWindow,
+} from "@/lib/time"
 import { restsOn, shiftOn } from "@/lib/week-server"
 
 /**
@@ -65,10 +71,86 @@ export function shiftToday(
   business: { week?: unknown } | null | undefined,
   timeZone: string
 ): ShiftToday {
-  const day = dayKeyInZone(at, timeZone)
+  return shiftOnDay(dayKeyInZone(at, timeZone), member, business)
+}
+
+/** The same, for a calendar day ("YYYY-MM-DD" in the workspace's zone). */
+export function shiftOnDay(
+  day: string,
+  member: { week?: unknown; shift?: string | null } | null | undefined,
+  business: { week?: unknown } | null | undefined
+): ShiftToday {
   if (restsOn(day, member, business)) return { kind: "off" }
   const parsed = parseShift(shiftOn(day, member, business))
   return parsed ? { kind: "work", ...parsed } : null
+}
+
+const NO_OVERTIME: Overtime = { overtime: false, minutes: 0, when: null }
+
+/**
+ * Leaving a visit, judged against the shift the visit belongs to rather than
+ * the calendar day it happens to end on.
+ *
+ * That shift is the one on the day of the check-in — or the night before's,
+ * when that one runs past midnight and was still on at check-in. Measured in
+ * instants, so leaving at 00:30 after a 09:00–17:00 day reads as 7½ hours
+ * past the end, where minutes-past-midnight would call it early for tomorrow.
+ */
+export function classifyDeparture(
+  checkedInAt: Date,
+  now: Date,
+  shiftFor: (day: string) => ShiftToday,
+  timeZone: string
+): Overtime {
+  const day = dayKeyInZone(checkedInAt, timeZone)
+  const arrived = checkedInAt.getTime()
+
+  const before = addDaysToKey(day, -1)
+  const lastNight = shiftFor(before)
+  const carried =
+    lastNight?.kind === "work" ? shiftWindow(before, lastNight, timeZone) : null
+
+  let window: { start: Date; end: Date }
+  if (carried && carried.start.getTime() <= arrived && arrived < carried.end.getTime()) {
+    window = carried
+  } else {
+    const shift = shiftFor(day)
+    if (shift === null) return NO_OVERTIME
+    if (shift.kind === "off") return { overtime: true, minutes: 0, when: "off" }
+    window = shiftWindow(day, shift, timeZone)
+  }
+
+  // Whole minutes, the way the clock-face version counts them: 17:00:59 is
+  // not yet past a 17:00 end, 17:01 is.
+  const past = Math.floor((now.getTime() - window.end.getTime()) / 60_000)
+  if (past > 0) return { overtime: true, minutes: past, when: "after" }
+
+  const early = Math.ceil((window.start.getTime() - now.getTime()) / 60_000)
+  if (early > 0) return { overtime: true, minutes: early, when: "before" }
+
+  return NO_OVERTIME
+}
+
+/**
+ * What a departure adds to the day's overtime. Leaving after the shift's end
+ * counts the minutes past it; on a rest day there is no end to measure from,
+ * so it is the length of the visit. Leaving early is not overtime.
+ */
+export function departureOvertime(
+  checkedInAt: Date,
+  now: Date,
+  shiftFor: (day: string) => ShiftToday,
+  timeZone: string
+) {
+  const judged = classifyDeparture(checkedInAt, now, shiftFor, timeZone)
+  if (judged.when === "after") return { late: true, minutes: judged.minutes }
+  if (judged.when === "off") {
+    return {
+      late: true,
+      minutes: Math.max(0, Math.round((now.getTime() - checkedInAt.getTime()) / 60_000)),
+    }
+  }
+  return { late: false, minutes: 0 }
 }
 
 /** How the crew is asked, and what the API says when the reason is missing. */

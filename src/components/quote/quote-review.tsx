@@ -6,6 +6,7 @@ import { cn } from "cn"
 
 import { money, quantity } from "@/lib/billing"
 import type { PublicQuote } from "@/lib/quote-review"
+import { CLIENT_NAME_MAX } from "@/lib/validations/review"
 
 /**
  * The client's view of a quotation.
@@ -91,10 +92,13 @@ export function QuoteReview({
           </h1>
           <p className="text-n-600 m-0 text-[14px]">
             Prepared for {quote.customer} ·{" "}
+            {/* In the workspace's zone: this renders on the server first,
+                and the two must agree on the day. */}
             {new Date(quote.issuedOn).toLocaleDateString("en-GB", {
               day: "2-digit",
               month: "short",
               year: "numeric",
+              timeZone: quote.timeZone,
             })}
           </p>
         </header>
@@ -181,7 +185,7 @@ export function QuoteReview({
                 {said.length > 0 ? (
                   <div className="col-span-full flex flex-col gap-1.5 pt-1">
                     {said.map((one, i) => (
-                      <Remark key={i} remark={one} />
+                      <Remark key={i} remark={one} timeZone={quote.timeZone} />
                     ))}
                   </div>
                 ) : null}
@@ -217,7 +221,7 @@ export function QuoteReview({
               On the quotation as a whole
             </h2>
             {remarksFor(null).map((one, i) => (
-              <Remark key={i} remark={one} />
+              <Remark key={i} remark={one} timeZone={quote.timeZone} />
             ))}
           </section>
         ) : null}
@@ -260,6 +264,7 @@ export function QuoteReview({
               <input
                 value={name}
                 onChange={(event) => setName(event.target.value)}
+                maxLength={CLIENT_NAME_MAX}
                 placeholder="So they know who replied"
                 aria-label="Your name"
                 className="border-n-300 focus:border-p-400 h-[42px] rounded-md border bg-white px-3 text-[14px] outline-none"
@@ -320,8 +325,10 @@ export function QuoteReview({
 
 function Remark({
   remark,
+  timeZone,
 }: {
   remark: PublicQuote["remarks"][number]
+  timeZone: string
 }) {
   return (
     <div
@@ -342,6 +349,7 @@ function Remark({
           {new Date(remark.at).toLocaleDateString("en-GB", {
             day: "2-digit",
             month: "short",
+            timeZone,
           })}
         </span>
       </div>

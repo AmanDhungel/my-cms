@@ -3,7 +3,11 @@ import { Types } from "mongoose"
 
 import { hashPassword } from "@/lib/auth/password"
 import { handleApiError, HttpError, ok, readJson } from "@/lib/api-response"
-import { isSuperAdmin, SUPER_ADMIN_ADDRESS_MESSAGE } from "@/lib/auth/super-admin"
+import {
+  isSuperAdmin,
+  superAdminEmails,
+  SUPER_ADMIN_ADDRESS_MESSAGE,
+} from "@/lib/auth/super-admin"
 import { connectToDatabase } from "@/lib/mongodb"
 import { signupSchema } from "@/lib/validations/auth"
 import { Business, toBusinessDTO } from "@/models/business"
@@ -16,13 +20,20 @@ import { clientIp } from "@/lib/security/client-ip"
 export const runtime = "nodejs"
 
 /**
- * Whether a request carries this deployment's bootstrap token. Unset means
- * nobody can open a workspace without an invite. Compared as digests so the
- * time taken says nothing about how much of it was right.
+ * A bootstrap token shorter than this counts as unset: it is the one
+ * password that opens a workspace with no invite, so it has to be at least
+ * as hard to guess as a session secret.
+ */
+const MIN_BOOTSTRAP_TOKEN = 32
+
+/**
+ * Whether a request carries this deployment's bootstrap token. Unset (or
+ * too short) means nobody can open a workspace without an invite. Compared
+ * as digests so the time taken says nothing about how much of it was right.
  */
 function isBootstrapToken(sent: string | undefined) {
-  const expected = process.env.SUPER_ADMIN_BOOTSTRAP_TOKEN
-  if (!expected || !sent) return false
+  const expected = process.env.SUPER_ADMIN_BOOTSTRAP_TOKEN?.trim()
+  if (!expected || expected.length < MIN_BOOTSTRAP_TOKEN || !sent) return false
   const digest = (value: string) => createHash("sha256").update(value).digest()
   return timingSafeEqual(digest(sent), digest(expected))
 }
@@ -55,6 +66,13 @@ export async function POST(request: Request) {
 
     if (!values.invite && !bootstrapping) {
       throw new HttpError(403, "Opening a workspace needs an invite link")
+    }
+
+    // Bootstrapping is for a deployment nobody administers yet. Once any
+    // administrator address has an account, the token opens nothing — a
+    // leaked one can't be used to mint a second admin later.
+    if (bootstrapping && (await User.exists({ email: { $in: superAdminEmails() } }))) {
+      throw new HttpError(403, "This deployment is already set up. Opening a workspace needs an invite link")
     }
 
     // Knowing the administrator's address is not enough to become them: an

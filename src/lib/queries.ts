@@ -9,14 +9,18 @@ import {
 import { toast } from "sonner"
 
 import { ApiRequestError, apiFetch, buildQueryString } from "@/lib/api-client"
+import { NAV_COUNTS_KEY } from "@/lib/query-client"
 import type { Fix } from "@/lib/geolocation"
 import type { AttendanceDTO } from "@/models/attendance"
 import type { CheckInDTO } from "@/models/check-in"
 import type { CategoryDTO } from "@/models/inventory-category"
 import type { AdminBusiness, AdminProject, AdminUser } from "@/lib/admin"
 import type { WorkspaceInviteDTO } from "@/models/workspace-invite"
+import type { AdminAuditDTO } from "@/models/admin-audit"
 import type { BillDTO } from "@/models/bill"
 import type { CustomerDTO } from "@/models/customer"
+import type { PartyStanding } from "@/lib/ledger"
+import type { SalesSummary } from "@/lib/payments"
 import type { ItemDTO } from "@/models/inventory-item"
 import type { ExpenseDTO } from "@/models/expense"
 import type { AccountDTO } from "@/models/account"
@@ -73,6 +77,7 @@ export const keys = {
   notifications: (unread?: boolean) =>
     ["notifications", unread ? "unread" : "all"] as const,
   unreadCount: () => ["notifications", "count"] as const,
+  navCounts: () => NAV_COUNTS_KEY,
   inventoryItems: () => ["inventory", "items"] as const,
   inventoryCategories: () => ["inventory", "categories"] as const,
   bills: () => ["bills"] as const,
@@ -86,7 +91,13 @@ export const keys = {
   adminOverview: () => ["admin", "overview"] as const,
 }
 
-type TicketsResponse = { tickets: TicketDTO[] }
+type TicketsResponse = {
+  tickets: TicketDTO[]
+  /** Totals across the whole scope; the list itself caps closed tickets. */
+  counts?: { open: number; inReview: number; blocked: number; done: number }
+  /** Closed tickets left out of `tickets` because they are older. */
+  closedHidden?: number
+}
 type TicketResponse = { ticket: TicketDTO; history: CheckInDTO[] }
 type AttendanceResponse = {
   month: string
@@ -103,7 +114,8 @@ type RequestsResponse = {
 type CheckInResponse = {
   ticket: TicketDTO
   checkIn: CheckInDTO
-  attendance: AttendanceDTO
+  /** Null when a departure found no arrival to close for that day. */
+  attendance: AttendanceDTO | null
 }
 
 export function useTickets(scope: TicketScope, projectId?: string) {
@@ -193,7 +205,24 @@ export function useTicketMaterials(ticketId: string) {
         `/api/tickets/${ticketId}/materials`,
         { method: "PUT", body: JSON.stringify(body) }
       ),
-    onSuccess: () => invalidateWork(client),
+    onSuccess: ({ ticket }) => {
+      // Put the saved list straight into every cached copy, so a dialog
+      // reopened before the refetch lands doesn't save over it with old lines.
+      client.setQueryData<TicketResponse>(keys.ticket(ticket.id), (old) =>
+        old ? { ...old, ticket } : old
+      )
+      client.setQueriesData<TicketsResponse>({ queryKey: ["tickets"] }, (old) =>
+        old
+          ? {
+              ...old,
+              tickets: old.tickets.map((row) =>
+                row.id === ticket.id ? ticket : row
+              ),
+            }
+          : old
+      )
+      invalidateWork(client)
+    },
   })
 }
 
@@ -287,17 +316,20 @@ export function useCreateTicket() {
         method: "POST",
         body: JSON.stringify(body),
       }),
-    onSuccess: () => {
-      void client.invalidateQueries({ queryKey: ["tickets"] })
-    },
+    onSuccess: () => invalidateWork(client),
   })
 }
 
-/** A check-in moves a ticket, the day's attendance, and every ticket list. */
+/**
+ * A check-in moves a ticket, the day's attendance, and every ticket list —
+ * plus the project cards (ticket counts) and the calendar that show them.
+ */
 function invalidateWork(client: QueryClient) {
   void client.invalidateQueries({ queryKey: ["tickets"] })
   void client.invalidateQueries({ queryKey: ["ticket"] })
   void client.invalidateQueries({ queryKey: ["attendance"] })
+  void client.invalidateQueries({ queryKey: ["projects"] })
+  void client.invalidateQueries({ queryKey: ["calendar"] })
 }
 
 /** Turns an API failure into a toast, and hands field errors back to a form. */
@@ -358,10 +390,9 @@ export function useSetProjectStatus(id: string) {
         method: "PATCH",
         body: JSON.stringify({ status }),
       }),
-    onSuccess: () => {
-      void client.invalidateQueries({ queryKey: ["projects"] })
-      void client.invalidateQueries({ queryKey: ["tickets"] })
-    },
+    // Archiving cancels the project's open tickets and reopening restores
+    // them, so everything that shows tickets moves.
+    onSuccess: () => invalidateWork(client),
   })
 }
 
@@ -394,14 +425,49 @@ export function useMarkRead() {
 
 /**
  * Just the badge number. Shares the "notifications" key prefix, so marking
- * anything read invalidates it along with the feed itself.
+ * anything read invalidates it along with the feed itself. The shell seeds
+ * it from the server render; a page below it can read the same number
+ * without a seed of its own.
  */
-export function useUnreadCount(initial: number) {
+export function useUnreadCount(initial?: number) {
   return useQuery({
     queryKey: keys.unreadCount(),
     queryFn: () =>
       apiFetch<{ unread: number }>("/api/notifications?count=1"),
-    initialData: { unread: initial },
+    initialData: initial === undefined ? undefined : { unread: initial },
+    refetchInterval: 60_000,
+    refetchOnWindowFocus: true,
+  })
+}
+
+/** The owner / supervisor sidebar badges, as /api/nav-counts returns them. */
+export type NavCounts = {
+  people: number
+  pendingInvites: number
+  projects: number
+  tickets: number
+  inventory: number
+  sales: number
+  customers: number
+  payments: number
+  expenses: number
+  maintenance: number
+  approvals: number
+  unread: number
+}
+
+/**
+ * The sidebar badges. A layout isn't re-rendered on navigation, so the
+ * server's numbers would otherwise stay as they were on the first load:
+ * they seed this, it polls, and every successful mutation marks it stale
+ * (lib/query-client.ts) so a count moves as soon as the work does.
+ */
+export function useNavCounts(initial: NavCounts) {
+  return useQuery({
+    queryKey: keys.navCounts(),
+    queryFn: async () =>
+      (await apiFetch<{ counts: NavCounts }>("/api/nav-counts")).counts,
+    initialData: initial,
     refetchInterval: 60_000,
     refetchOnWindowFocus: true,
   })
@@ -455,7 +521,12 @@ export function useRemoveMember(id: string) {
 
   return useMutation({
     mutationFn: () =>
-      apiFetch<{ member: UserDTO; cancelledTickets: number }>(
+      apiFetch<{
+        member: UserDTO
+        cancelledTickets: number
+        /** Shared tickets they were taken off; the rest of the crew carries on. */
+        handedOverTickets?: number
+      }>(
         `/api/people/${id}`,
         { method: "DELETE" }
       ),
@@ -600,7 +671,28 @@ function invalidateInventory(client: QueryClient) {
 export function useBills() {
   return useQuery({
     queryKey: keys.bills(),
-    queryFn: () => apiFetch<{ bills: BillDTO[] }>("/api/bills"),
+    // `summary` is worked out over every bill; `bills` is the latest 200.
+    queryFn: () =>
+      apiFetch<{ bills: BillDTO[]; summary?: SalesSummary; truncated?: boolean }>(
+        "/api/bills"
+      ),
+  })
+}
+
+/**
+ * Bills still owing, however old, for a payment to be put against — matched
+ * on number or customer name when `search` is given.
+ */
+export function useOpenBills(search: string, enabled = true) {
+  const q = search.trim()
+  return useQuery({
+    queryKey: ["bills", "open", q],
+    queryFn: () =>
+      apiFetch<{ bills: BillDTO[] }>(
+        `/api/bills?open=1${q ? `&q=${encodeURIComponent(q)}` : ""}`
+      ),
+    enabled,
+    placeholderData: (previous) => previous,
   })
 }
 
@@ -653,9 +745,9 @@ export function useSetBillPayment(id: string) {
         method: "PATCH",
         body: JSON.stringify(body),
       }),
-    onSuccess: () => {
-      void client.invalidateQueries({ queryKey: ["bills"] })
-    },
+    // Accepting a quotation (or turning a sale back into one) moves stock,
+    // and every change moves the party's balance.
+    onSuccess: () => invalidateSales(client),
   })
 }
 
@@ -1029,12 +1121,54 @@ export function useRevokeWorkspaceInvite(id: string) {
   })
 }
 
+/** What super admins changed lately (models/admin-audit.ts). */
+export function useAdminAudit(enabled = true) {
+  return useQuery({
+    // Under "admin", so every admin mutation above refreshes it too.
+    queryKey: ["admin", "audit"] as const,
+    queryFn: () =>
+      apiFetch<{ entries: AdminAuditDTO[] }>("/api/admin/audit"),
+    enabled,
+  })
+}
+
+/**
+ * A one-time password reset link for someone: an owner for a member of
+ * their workspace, a super admin for any account. The link comes back once;
+ * only its hash is stored.
+ */
+export function useCreateResetLink(userId: string, as: "owner" | "admin") {
+  const client = useQueryClient()
+
+  return useMutation({
+    mutationFn: () =>
+      apiFetch<{ url: string; expiresAt: string }>(
+        as === "admin"
+          ? `/api/admin/users/${userId}/reset-link`
+          : "/api/password-resets",
+        {
+          method: "POST",
+          body: JSON.stringify(as === "admin" ? {} : { userId }),
+        }
+      ),
+    onSuccess: () => {
+      if (as === "admin") void client.invalidateQueries({ queryKey: ["admin"] })
+    },
+  })
+}
+
 /* ---------------------------------------------------------------- customers */
 
 export function useCustomers(enabled = true) {
   return useQuery({
     queryKey: keys.customers(),
-    queryFn: () => apiFetch<{ customers: CustomerDTO[] }>("/api/customers"),
+    // `standing` and `totals` are added up over every bill on the server.
+    queryFn: () =>
+      apiFetch<{
+        customers: CustomerDTO[]
+        standing?: Record<string, PartyStanding>
+        totals?: { billed: number; due: number; owing: number }
+      }>("/api/customers"),
     enabled,
   })
 }
@@ -1077,6 +1211,8 @@ export function useDeleteCustomer(id: string) {
 
 function invalidateCustomers(client: QueryClient) {
   void client.invalidateQueries({ queryKey: ["customers"] })
+  // The Ledger tab and the balances list read parties by name and kind.
+  void client.invalidateQueries({ queryKey: ["khata"] })
 }
 
 export type CrewAttendanceRow = {
@@ -1179,7 +1315,11 @@ export function useActivity(day?: string) {
 
 // ---- operations ----------------------------------------------------------
 
-type OperationsResponse = { operations: OperationDTO[] }
+type OperationsResponse = {
+  operations: OperationDTO[]
+  /** Totals by status — the list itself carries only the newest closed ones. */
+  counts?: { scheduled: number; done: number; cancelled: number }
+}
 
 export type CalendarItem = {
   id: string
@@ -1566,7 +1706,13 @@ export function useDeleteEstimate(id: string) {
   const client = useQueryClient()
   return useMutation({
     mutationFn: () => apiFetch<{ id: string }>(`/api/estimates/${id}`, { method: "DELETE" }),
-    onSuccess: () => invalidateEstimates(client),
+    // Everything but the deleted one's own query: its page is navigating
+    // away, and refetching it would only come back "not found".
+    onSuccess: () =>
+      void client.invalidateQueries({
+        queryKey: ["estimates"],
+        predicate: (query) => query.queryKey[1] !== id,
+      }),
   })
 }
 
@@ -1603,7 +1749,18 @@ export function useDayBook(params: {
   return useQuery({
     queryKey: ["payments", "day-book", qs],
     queryFn: () =>
-      apiFetch<{ from: string; to: string; today: string; entries: DaybookEntryDTO[]; moneyIn: number; moneyOut: number; net: number }>(
+      apiFetch<{
+        from: string
+        to: string
+        today: string
+        entries: DaybookEntryDTO[]
+        /** Over the whole range, even when `entries` stops short. */
+        moneyIn: number
+        moneyOut: number
+        net: number
+        count?: number
+        truncated?: boolean
+      }>(
         `/api/day-book?${qs}`
       ),
     placeholderData: (previous) => previous,
@@ -1618,6 +1775,9 @@ export type AccountStatementDTO = {
   moneyIn: number
   moneyOut: number
   rows: { id: string; on: string; direction: "in" | "out"; amount: number; running: number; what: string; detail: string; href: string }[]
+  /** Movements in the period; `rows` are the newest of them when truncated. */
+  count?: number
+  truncated?: boolean
 }
 
 export function useAccountStatement(id: string, enabled = true) {

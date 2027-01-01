@@ -11,6 +11,7 @@ import {
   uploadsConfigured,
 } from "@/lib/s3"
 import { loadOrStartSite, picturesIn, slugIsFree } from "@/lib/site-server"
+import { nextHeldSlugs } from "@/lib/tenancy"
 import { siteSchema } from "@/lib/validations/site"
 import { nextUploaders } from "@/lib/image-uploaders"
 import { Site, toSiteContent, toSiteDTO } from "@/models/site"
@@ -96,6 +97,12 @@ export async function PUT(request: Request) {
           "Someone else is using that address. Try another."
         )
       }
+      // The address it leaves stays this site's for a while, so nobody
+      // else can take it over and catch the people still using it.
+      site.set(
+        "previousSlugs",
+        nextHeldSlugs(site.previousSlugs ?? [], site.slug, values.slug)
+      )
     }
 
     // What it pointed at before, so whatever is dropped can be cleared out

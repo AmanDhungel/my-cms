@@ -1,5 +1,6 @@
 import { z } from "zod"
 
+import { PAISA_MESSAGE, hasPaisaPrecision } from "@/lib/validations/money"
 import { ACCOUNT_KINDS } from "@/lib/work-constants"
 
 const dayKey = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Pick a date")
@@ -28,7 +29,8 @@ export const accountSchema = z.object({
   openingBalance: z.coerce
     .number<number>()
     .min(-100_000_000, "That balance looks wrong")
-    .max(100_000_000, "That balance looks wrong"),
+    .max(100_000_000, "That balance looks wrong")
+    .refine(hasPaisaPrecision, PAISA_MESSAGE),
   openedOn: dayKey.nullish().transform((value) => value || undefined),
   isDefault: z.boolean().optional(),
 })

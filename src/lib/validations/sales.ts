@@ -1,5 +1,6 @@
 import { z } from "zod"
 
+import { PAISA_MESSAGE, hasPaisaPrecision } from "@/lib/validations/money"
 import { allocationsField } from "@/lib/validations/allocations"
 import { BILL_PAYMENTS, BILL_SOURCES, PAYMENT_METHODS } from "@/lib/work-constants"
 
@@ -14,7 +15,8 @@ export const receivedSchema = z.object({
   amount: z.coerce
     .number<number>()
     .min(0, "An amount can't be negative")
-    .max(100_000_000, "That amount looks wrong"),
+    .max(100_000_000, "That amount looks wrong")
+    .refine(hasPaisaPrecision, PAISA_MESSAGE),
   method: z.enum(PAYMENT_METHODS),
   accountId: z
     .string()

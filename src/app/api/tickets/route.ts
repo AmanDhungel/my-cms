@@ -27,6 +27,12 @@ const SCOPES = [
 ] as const
 type Scope = (typeof SCOPES)[number]
 
+const CLOSED = ["done", "cancelled"]
+/** A safety ceiling on open work, far past any real board. */
+const MAX_OPEN = 2000
+/** Finished and cancelled tickets sent along, most recent first. */
+const CLOSED_SHOWN = 150
+
 /**
  * Employees only ever see their own tickets — the filter is derived from the
  * session, never from a query parameter, so it can't be widened by the client.
@@ -84,15 +90,49 @@ export async function GET(request: NextRequest) {
       filter.status = { $in: ["done", "cancelled"] }
     }
 
-    const tickets = await Ticket.find(filter)
-      .sort(scope === "done" || scope === "mine" ? { startAt: -1 } : { startAt: 1 })
-      .limit(200)
-      .populate([
-        { path: "assignees", select: "name" },
-        { path: "project", select: "name" },
-      ])
+    const populate = [
+      { path: "assignees", select: "name" },
+      { path: "project", select: "name" },
+    ]
+    const within = (extra: Record<string, unknown>) => ({ $and: [filter, extra] })
+    const newestFirst = scope === "done" || scope === "mine"
 
-    return ok({ tickets: tickets.map((ticket) => toTicketDTO(ticket, viewer.id)) })
+    /*
+     * Every open ticket, always: that is the work, and capping it used to
+     * show the board the 200 *oldest* and drop today's. Closed ones are
+     * history, so only the most recent come along. A scope that is already
+     * one status, or a single day, is small and read as it is.
+     */
+    const [open, closed] = await Promise.all([
+      Ticket.find(within({ status: { $nin: CLOSED } }))
+        .sort(newestFirst ? { startAt: -1 } : { startAt: 1 })
+        .limit(MAX_OPEN)
+        .populate(populate),
+      Ticket.find(within({ status: { $in: CLOSED } }))
+        .sort({ startAt: -1 })
+        .limit(CLOSED_SHOWN)
+        .populate(populate),
+    ])
+
+    // What the cards above the board count: the whole scope, not the page.
+    const [pendingOrLive, inReview, blocked, done, closedTotal] = await Promise.all([
+      Ticket.countDocuments(within({ status: { $in: ["pending", "in_progress"] } })),
+      Ticket.countDocuments(within({ status: "in_review" })),
+      Ticket.countDocuments(within({ status: "blocked" })),
+      Ticket.countDocuments(within({ status: "done" })),
+      Ticket.countDocuments(within({ status: { $in: CLOSED } })),
+    ])
+
+    const tickets = newestFirst
+      ? [...open, ...closed].sort((a, b) => b.startAt.getTime() - a.startAt.getTime())
+      : [...open, ...closed]
+
+    return ok({
+      tickets: tickets.map((ticket) => toTicketDTO(ticket, viewer.id)),
+      counts: { open: pendingOrLive, inReview, blocked, done },
+      /** Closed tickets in this scope that weren't sent, oldest ones first. */
+      closedHidden: Math.max(0, closedTotal - closed.length),
+    })
   } catch (error) {
     return handleApiError(error)
   }

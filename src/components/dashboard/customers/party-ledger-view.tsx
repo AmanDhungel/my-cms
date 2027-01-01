@@ -12,6 +12,7 @@ import {
   StatCard,
   primaryButtonClass,
 } from "@/components/dashboard/ui"
+import { ApiRequestError } from "@/lib/api-client"
 import { money } from "@/lib/billing"
 import { usePartyLedger } from "@/lib/queries"
 import type { LedgerEntry } from "@/lib/ledger"
@@ -41,6 +42,9 @@ export function PartyLedgerView({
   const query = usePartyLedger(id)
   const party = query.data?.party
   const ledger = query.data?.ledger
+  // Deleted, or never in this workspace: no amount of retrying brings it back.
+  const missing =
+    query.error instanceof ApiRequestError && query.error.status === 404
 
   return (
     <DashboardMain className="gap-5">
@@ -76,6 +80,15 @@ export function PartyLedgerView({
 
       {query.isPending ? (
         <StatGridSkeleton count={4} />
+      ) : missing ? (
+        <EmptyState
+          message="This party isn't in your workspace any more. It may have been deleted."
+          action={
+            <Link href="/dashboard/customers" className={primaryButtonClass}>
+              Back to parties
+            </Link>
+          }
+        />
       ) : query.isError || !ledger ? (
         <EmptyState
           message="Couldn't load this ledger. Your connection may have dropped."

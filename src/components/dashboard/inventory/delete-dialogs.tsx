@@ -15,6 +15,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog"
+import { quantity } from "@/lib/billing"
 import {
   reportMutationError,
   useDeleteCategory,
@@ -44,7 +45,7 @@ export function DeleteItemDialog({
       onClose={onClose}
       title={`Delete ${item.name}?`}
       description={item.category?.name ?? "Uncategorised"}
-      body={`This removes the item and the stock count of ${item.stock} ${item.unit} held against it${item.images?.length ? `, and its ${item.images.length === 1 ? "picture" : `${item.images.length} pictures`}` : ""}. It can't be undone.`}
+      body={`This removes the item and the stock count of ${quantity(item.stock)} ${item.unit} held against it${item.images?.length ? `, and its ${item.images.length === 1 ? "picture" : `${item.images.length} pictures`}` : ""}. It can't be undone — and it is refused while a purchase, bill, open estimate or ticket still uses the item.`}
       confirmLabel="Delete item"
       pendingLabel="Deleting…"
       pending={mutation.isPending}
@@ -104,7 +105,8 @@ export function DeleteCategoryDialog({
   )
 }
 
-function ConfirmShell({
+/** A plain "are you sure" dialog, shared with the other screens that delete. */
+export function ConfirmShell({
   open,
   onClose,
   title,

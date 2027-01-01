@@ -28,10 +28,13 @@ import {
   useUpdateTicket,
 } from "@/lib/queries"
 import { loadWorkSchemas } from "@/lib/lazy-schemas"
+import { useUnsavedGuard } from "@/lib/use-unsaved-guard"
 import { DEFAULT_RADIUS_M, TICKET_PRIORITIES } from "@/lib/work-constants"
 import type { TicketDTO } from "@/models/ticket"
 
 type Errors = Partial<Record<string, string>>
+
+const DISCARD = "Discard your changes to this ticket?"
 
 /** Pass `ticket` to edit it; leave it out to assign a new one. */
 export function TicketDialog({
@@ -53,9 +56,20 @@ export function TicketDialog({
   projectId?: string
 }) {
   const editing = Boolean(ticket)
+  /*
+   * Escape and a click outside close the dialog without going through the
+   * body's own Cancel button, so the body lends the dialog its check: with
+   * unsaved changes, closing asks first.
+   */
+  const mayCloseRef = React.useRef<() => boolean>(() => true)
 
   return (
-    <Dialog open={open} onOpenChange={(next) => (next ? null : onClose())}>
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!next && mayCloseRef.current()) onClose()
+      }}
+    >
       <DialogContent
         overlayClassName={emsDialogOverlay}
         className={cn(emsDialogContent, "sm:max-w-[640px] p-5 sm:p-6")}
@@ -76,6 +90,7 @@ export function TicketDialog({
             onSaved={onSaved}
             ticket={ticket}
             projectId={projectId}
+            mayCloseRef={mayCloseRef}
           />
         ) : null}
       </DialogContent>
@@ -88,16 +103,35 @@ function Body({
   onSaved,
   ticket,
   projectId,
+  mayCloseRef,
 }: {
   onClose: () => void
   onSaved?: () => void
   ticket?: TicketDTO
   projectId?: string
+  mayCloseRef: React.RefObject<() => boolean>
 }) {
-  const [form, setForm] = React.useState(() => blank(ticket, projectId))
+  // What the form opened with, kept so "changed" means changed from that.
+  const [initial] = React.useState(() => blank(ticket, projectId))
+  const [form, setForm] = React.useState(initial)
   const [pin, setPin] = React.useState<Pin | null>(
     ticket ? { lat: ticket.lat, lng: ticket.lng } : null
   )
+
+  const dirty =
+    JSON.stringify(form) !== JSON.stringify(initial) ||
+    (pin?.lat ?? null) !== (ticket?.lat ?? null) ||
+    (pin?.lng ?? null) !== (ticket?.lng ?? null)
+
+  useUnsavedGuard(dirty, DISCARD)
+
+  function requestClose() {
+    return !dirty || window.confirm(DISCARD)
+  }
+
+  React.useEffect(() => {
+    mayCloseRef.current = requestClose
+  })
   const [errors, setErrors] = React.useState<Errors>({})
   const [projectDialogOpen, setProjectDialogOpen] = React.useState(false)
 
@@ -395,7 +429,9 @@ function Body({
       <DialogFooter className="gap-2 sm:gap-2.5">
         <button
           type="button"
-          onClick={onClose}
+          onClick={() => {
+            if (requestClose()) onClose()
+          }}
           className="border-n-300 text-n-700 hover:bg-n-100 rounded-md border bg-white px-4 py-2.5 text-sm font-semibold"
         >
           Cancel

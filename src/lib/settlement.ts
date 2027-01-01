@@ -61,14 +61,80 @@ export function settleStatus(input: {
  *   its new amount; one on credit keeps what was paid, never more than the
  *   new amount. An older client editing a credit purchase can't settle it by
  *   accident.
+ *
+ * `laterPaisa` is what later payments against the purchase (the Payments
+ * page) have already paid: "in full" counts them, and what is paid at the
+ * time never takes the total past the amount.
  */
 export function purchasePaidPaisa(input: {
   amountPaisa: number
   paidNowPaisa?: number
   previous?: { amountPaisa: number; paidPaisa: number }
+  laterPaisa?: number
 }): number {
   if (input.paidNowPaisa !== undefined) return input.paidNowPaisa
-  if (!input.previous) return input.amountPaisa
-  if (input.previous.paidPaisa >= input.previous.amountPaisa) return input.amountPaisa
-  return Math.min(input.previous.paidPaisa, input.amountPaisa)
+  const later = input.laterPaisa ?? 0
+  const room = Math.max(0, input.amountPaisa - later)
+  if (!input.previous) return room
+  if (input.previous.paidPaisa + later >= input.previous.amountPaisa) return room
+  return Math.min(input.previous.paidPaisa, room)
+}
+
+/**
+ * What an edit to a purchase may not do once later payments have been made
+ * against it: come to less than they paid, or pay at the time more than is
+ * left after them. Null when it is fine; otherwise the field and message.
+ */
+export function purchaseEditProblem(input: {
+  amountPaisa: number
+  paidPaisa: number
+  laterPaisa: number
+}): { field: "amount" | "paidNow"; message: string } | null {
+  const rupees = (paisa: number) =>
+    (paisa / 100).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+  if (input.laterPaisa > input.amountPaisa) {
+    return {
+      field: "amount",
+      message: `${rupees(input.laterPaisa)} has already been paid against this purchase on the Payments page, so it can't come to less than that`,
+    }
+  }
+  if (input.paidPaisa + input.laterPaisa > input.amountPaisa) {
+    return {
+      field: "paidNow",
+      message:
+        input.laterPaisa > 0
+          ? `Only ${rupees(input.amountPaisa - input.laterPaisa)} is left to pay — ${rupees(input.laterPaisa)} was paid against it later`
+          : "That is more than it comes to",
+    }
+  }
+  return null
+}
+
+/**
+ * What a bill's flag should be once its payments add up to `paidPaisa`, or
+ * null to leave it (lib/payments.ts syncBillPayment).
+ *
+ * Covered in full: paid, and remembered as settled by payments. Short of the
+ * total: owing again — but only a bill the payments settled. One marked paid
+ * by hand (or before the marker existed) keeps the owner's word for it,
+ * unless some payment is still against it, which is how the old rule
+ * recognised a bill the ledger had settled.
+ */
+export function nextBillPayment(input: {
+  payment: string
+  settledByPayments?: boolean | null
+  totalPaisa: number
+  paidPaisa: number
+}): { payment: "paid" | "unpaid"; settledByPayments: boolean } | null {
+  if (input.payment === "quotation") return null
+  if (input.paidPaisa >= input.totalPaisa) {
+    // Already paid — by the ledger, or by the owner's hand, whose word stays.
+    if (input.payment === "paid") return null
+    return { payment: "paid", settledByPayments: true }
+  }
+  if (input.payment !== "paid") return null
+  if (input.settledByPayments || input.paidPaisa > 0) {
+    return { payment: "unpaid", settledByPayments: false }
+  }
+  return null
 }

@@ -6,14 +6,13 @@ import { distanceInMetres, formatDistance } from "@/lib/geo"
 import { notifySupervisors } from "@/lib/notify"
 import { connectToDatabase } from "@/lib/mongodb"
 import { dayKeyInZone } from "@/lib/time"
-import { shiftOn } from "@/lib/week-server"
 import { loadTicketForViewer } from "@/lib/tickets"
 import { checkInSchema } from "@/lib/validations/work"
-import { OVERTIME_REASON_MESSAGE, classifyOvertime, shiftToday } from "@/lib/overtime"
+import { OVERTIME_REASON_MESSAGE, departureOvertime, shiftOnDay } from "@/lib/overtime"
 import { getWorkspace } from "@/lib/workspace"
 import { CheckIn, toCheckInDTO } from "@/models/check-in"
 import { toAttendanceDTO } from "@/models/attendance"
-import { toTicketDTO } from "@/models/ticket"
+import { Ticket, toTicketDTO } from "@/models/ticket"
 import { User } from "@/models/user"
 import { enforceLimit } from "@/lib/security/rate-limit"
 
@@ -59,69 +58,83 @@ export async function POST(
     ])
 
     // Leaving after the shift end (or on a rest day) is overtime, decided
-    // here with the server's clock. Leaving early is not.
-    const overtime = classifyOvertime(
+    // here with the server's clock. Leaving early is not. Judged against the
+    // shift this visit belongs to, so a check-out at 00:30 after a day shift
+    // counts as late rather than as early for tomorrow.
+    const overtime = departureOvertime(
+      mine.at,
       at,
-      shiftToday(at, me, business, business.timeZone),
+      (day) => shiftOnDay(day, me, business),
       business.timeZone
     )
-    const late = overtime.when === "after" || overtime.when === "off"
+    const late = overtime.late
     if (late && !values.overtimeReason) {
       return fail(OVERTIME_REASON_MESSAGE, 422, {
         overtimeReason: [OVERTIME_REASON_MESSAGE],
       })
     }
-    // Past the shift end: how far past it. On a rest day there is no end to
-    // measure from, so it is the length of this visit.
-    const overtimeMinutes = !late
-      ? 0
-      : overtime.when === "after"
-        ? overtime.minutes
-        : Math.max(0, Math.round((at.getTime() - mine.at.getTime()) / 60_000))
+    const overtimeMinutes = overtime.minutes
 
-    const entry = await CheckIn.create({
-      business: ticket.business,
-      ticket: ticket._id,
-      user: viewer.id,
-      type: "out",
-      at,
-      lat: values.lat,
-      lng: values.lng,
-      accuracyM: values.accuracyM,
-      distanceM,
-      insideFence,
-      reason: insideFence ? undefined : values.reason,
-      ...(late
-        ? { overtime: true, overtimeReason: values.overtimeReason, overtimeMinutes }
-        : {}),
-    })
-
-    // `set` rather than assignment: the field is a mongoose DocumentArray,
-    // which a plain array does not satisfy.
-    ticket.set(
-      "openCheckIns",
-      ticket.openCheckIns.filter((entry) => String(entry.user) !== viewer.id)
+    /*
+     * One conditional write closes the visit: it only matches while this
+     * person is still on the ticket, so a double tap gets through once and
+     * the record, attendance and notifications are written only for that one.
+     */
+    const closed = await Ticket.findOneAndUpdate(
+      { _id: ticket._id, business: ticket.business, "openCheckIns.user": viewer.id },
+      { $pull: { openCheckIns: { user: viewer.id } }, $set: { checkedOutAt: at } },
+      { new: true }
     )
-    ticket.checkedOutAt = at
-    await ticket.save()
 
+    if (!closed) {
+      throw new HttpError(409, "You aren't checked in to this ticket")
+    }
+
+    let entry
+    try {
+      entry = await CheckIn.create({
+        business: ticket.business,
+        ticket: ticket._id,
+        user: viewer.id,
+        type: "out",
+        at,
+        lat: values.lat,
+        lng: values.lng,
+        accuracyM: values.accuracyM,
+        distanceM,
+        insideFence,
+        reason: insideFence ? undefined : values.reason,
+        ...(late
+          ? { overtime: true, overtimeReason: values.overtimeReason, overtimeMinutes }
+          : {}),
+      })
+    } catch (error) {
+      // Put the visit back rather than close it with no record of leaving.
+      await Ticket.updateOne(
+        { _id: ticket._id, "openCheckIns.user": { $ne: viewer.id } },
+        { $push: { openCheckIns: { user: viewer.id, at: mine.at } } }
+      )
+      throw error
+    }
+
+    // The visit closes the day it was opened on — the check-in's day — not
+    // whichever calendar day it happens to be now.
     const attendance = await markDeparture({
       businessId: ticket.business,
       userId: viewer.id,
       at,
       source: "derived",
-      shift: shiftOn(dayKeyInZone(at, business.timeZone), me, business),
-      timeZone: business.timeZone,
+      day: dayKeyInZone(mine.at, business.timeZone),
     })
 
-    if (late) {
+    if (late && attendance) {
       attendance.overtime = true
       attendance.overtimeReason = values.overtimeReason
       attendance.overtimeMinutes = Math.max(attendance.overtimeMinutes ?? 0, overtimeMinutes)
       await attendance.save()
     }
 
-    await ticket.populate([
+    await closed.populate([
       { path: "assignees", select: "name" },
       { path: "project", select: "name" },
     ])
@@ -155,9 +168,11 @@ export async function POST(
 
     return ok(
       {
-        ticket: toTicketDTO(ticket, viewer.id),
+        ticket: toTicketDTO(closed, viewer.id),
         checkIn: toCheckInDTO(entry),
-        attendance: toAttendanceDTO(attendance),
+        // Null only if the day this visit opened has no attendance row,
+        // which a check-in always creates.
+        attendance: attendance ? toAttendanceDTO(attendance) : null,
       },
       201
     )

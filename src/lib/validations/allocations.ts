@@ -1,5 +1,7 @@
 import { z } from "zod"
 
+import { PAISA_MESSAGE, hasPaisaPrecision } from "@/lib/validations/money"
+
 /**
  * A split across accounts (lib/allocations.ts). Optional on every money
  * form: absent, the single `accountId` (or none, for cash) is what counts.
@@ -12,7 +14,8 @@ export const allocationsField = z
       accountId: z.string().regex(/^[0-9a-fA-F]{24}$/, "Pick an account"),
       amount: z.coerce
         .number<number>()
-        .max(100_000_000, "That amount looks wrong"),
+        .max(100_000_000, "That amount looks wrong")
+        .refine(hasPaisaPrecision, PAISA_MESSAGE),
     })
   )
   .max(20, "That is a lot of accounts for one payment")

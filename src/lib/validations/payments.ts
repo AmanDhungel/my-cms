@@ -1,5 +1,6 @@
 import { z } from "zod"
 
+import { PAISA_MESSAGE, hasPaisaPrecision } from "@/lib/validations/money"
 import { allocationsField } from "@/lib/validations/allocations"
 import { PAYMENT_DIRECTIONS, PAYMENT_METHODS } from "@/lib/work-constants"
 
@@ -23,7 +24,8 @@ export const paymentSchema = z
     amount: z.coerce
       .number<number>()
       .gt(0, "An amount has to be more than zero")
-      .max(100_000_000, "That amount looks wrong"),
+      .max(100_000_000, "That amount looks wrong")
+      .refine(hasPaisaPrecision, PAISA_MESSAGE),
     /** The party's own record, so this lands on their ledger. */
     partyId: objectId,
     /** Which bank, wallet or drawer it moved through. */

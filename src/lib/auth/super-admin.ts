@@ -21,6 +21,11 @@ function allowList() {
 export const SUPER_ADMIN_ADDRESS_MESSAGE =
   "That address is reserved. Use a different email."
 
+/** Every address in SUPER_ADMIN_EMAILS, normalised. */
+export function superAdminEmails() {
+  return allowList()
+}
+
 export function isSuperAdmin(email?: string | null) {
   if (!email) return false
   return allowList().includes(email.trim().toLowerCase())

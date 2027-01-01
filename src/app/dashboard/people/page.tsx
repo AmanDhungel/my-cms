@@ -20,10 +20,14 @@ export default async function PeoplePage() {
     // Removed people are listed too, greyed out, so the record of who was
     // here doesn't just vanish from the owner's view.
     User.find({ business: viewer.businessId }).sort({ status: 1, createdAt: 1 }),
+    // Live invites only: an expired link can't be used, so it isn't pending.
     Invite.find({
       business: viewer.businessId,
       acceptedAt: { $exists: false },
-    }).sort({ createdAt: -1 }),
+      expiresAt: { $gt: new Date() },
+    })
+      .sort({ createdAt: -1 })
+      .limit(200),
   ])
 
   return (
@@ -34,6 +38,7 @@ export default async function PeoplePage() {
       members={members.map(toUserDTO)}
       invites={invites.map(toInviteDTO)}
       workspaceWeek={toBusinessDTO(business).week}
+      timeZone={business.timeZone}
     />
   )
 }

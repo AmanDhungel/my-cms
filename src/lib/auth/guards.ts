@@ -124,8 +124,9 @@ export async function requireRole(
 
 /**
  * A session signed in before the account's sessionsValidAfter (set when a
- * removed account is adopted) no longer counts. A token from before the
- * stamp existed has no signedInAt and counts as stale once one is set.
+ * removed account is adopted, and on a password change or reset) no longer
+ * counts. A token from before the stamp existed has no signedInAt and counts
+ * as stale once one is set.
  */
 export function isStaleSession(signedInAt: number | undefined, validAfter: Date | null | undefined) {
   if (!validAfter) return false
@@ -140,7 +141,9 @@ export type SuperAdmin = { id: string; name: string; email: string }
  * can't carry an old address in.
  *
  * Deliberately blind to blocked and removed status: the admin area is how a
- * block gets undone, and it has to stay reachable after a mistake.
+ * block gets undone, and it has to stay reachable after a mistake. Not blind
+ * to sessionsValidAfter, though: a password change has to end a stolen
+ * admin cookie as surely as anyone else's.
  */
 export async function requireSuperAdmin(): Promise<SuperAdmin> {
   // The admin area is web-only: a mobile token never opens it.
@@ -156,10 +159,14 @@ export async function requireSuperAdmin(): Promise<SuperAdmin> {
 
   await connectToDatabase()
 
-  const member = await User.findById(session.user.id).select("name email")
+  const member = await User.findById(session.user.id).select("name email sessionsValidAfter")
 
   if (!member || !isSuperAdmin(member.email)) {
     throw new HttpError(403, "You don't have access to that")
+  }
+
+  if (isStaleSession(session.user.signedInAt, member.sessionsValidAfter)) {
+    throw new HttpError(401, "Sign in to continue")
   }
 
   return {

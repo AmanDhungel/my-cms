@@ -29,10 +29,17 @@ import type { UserDTO } from "@/models/user";
 export function SignupForm({
   token,
   invite,
+  bootstrap = false,
 }: {
   /** The raw invite token, posted with the form and spent by the server. */
   token: string;
   invite: PendingWorkspaceInvite;
+  /**
+   * Opening the deployment's first workspace without an invite: asks for
+   * SUPER_ADMIN_BOOTSTRAP_TOKEN, which the server checks along with the
+   * address (components/auth/bootstrap-signup.tsx).
+   */
+  bootstrap?: boolean;
 }) {
   const router = useRouter();
   const {
@@ -45,7 +52,8 @@ export function SignupForm({
   } = useForm<SignupValues>({
     resolver: zodResolver(signupSchema),
     defaultValues: {
-      invite: token,
+      invite: token || undefined,
+      bootstrapToken: bootstrap ? "" : undefined,
       business: invite.businessName ?? "",
       name: "",
       phone: "",
@@ -129,6 +137,25 @@ export function SignupForm({
       </div>
 
       <form onSubmit={handleSubmit(onSubmit)} className="flex flex-col gap-4">
+        {bootstrap ? (
+          <label className="flex flex-col gap-[7px]">
+            <FieldLabel>Setup token</FieldLabel>
+            <input
+              type="password"
+              autoComplete="off"
+              placeholder="SUPER_ADMIN_BOOTSTRAP_TOKEN"
+              aria-invalid={Boolean(errors.bootstrapToken)}
+              className={cn(inputClass, "font-mono")}
+              {...register("bootstrapToken")}
+            />
+            <span className="text-n-400 text-[12px]">
+              From this deployment&rsquo;s environment. It works only for an
+              address in SUPER_ADMIN_EMAILS, and only until that account exists.
+            </span>
+            <FieldError message={errors.bootstrapToken?.message} />
+          </label>
+        ) : null}
+
         <label className="flex flex-col gap-[7px]">
           <FieldLabel>Business name</FieldLabel>
           <input

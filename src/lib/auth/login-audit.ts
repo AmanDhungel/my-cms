@@ -3,10 +3,9 @@ import { connectToDatabase } from "@/lib/mongodb"
 import { User } from "@/models/user"
 
 /**
- * The sign-in audit trail for the mobile login, recorded exactly as the web
- * sign-in records it (src/app/api/auth/[...nextauth]/route.ts:95-118):
- * successes, failures and rate-limited attempts, for known accounts only.
- * Passwords are never logged.
+ * The sign-in audit trail, shared by the web sign-in (src/app/api/auth/
+ * [...nextauth]/route.ts) and the mobile login: successes, failures and
+ * rate-limited attempts, for known accounts only. Passwords are never logged.
  */
 export async function findLoginAccount(email: string) {
   try {

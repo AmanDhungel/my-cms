@@ -155,6 +155,76 @@ export function Dot({ className }: { className?: string }) {
   return <span aria-hidden className={cn("size-[7px] rounded-full", className)} />
 }
 
+/**
+ * The unread badge. Red, circular and never showing a zero — it exists to be
+ * noticed from across a desk, so it carries the count and an accessible label
+ * rather than colour alone. Both shells use it.
+ */
+export function AlertBadge({
+  count,
+  className,
+}: {
+  count: number
+  className?: string
+}) {
+  return (
+    <span
+      aria-label={`${count} unread`}
+      className={cn(
+        "bg-s-overdue grid h-[18px] min-w-[18px] place-items-center rounded-full px-1 font-mono text-[10.5px] leading-none font-semibold text-white tabular-nums",
+        className
+      )}
+    >
+      {count > 99 ? "99+" : count}
+    </span>
+  )
+}
+
+/**
+ * Stands in for a page that couldn't be shown — missing, or broken. It
+ * names no role and no shell, so it reads the same inside either shell, on
+ * the marketing site, and on a workspace's public site.
+ */
+export function StatusPanel({
+  eyebrow,
+  title,
+  message,
+  detail,
+  actions,
+  className,
+}: {
+  eyebrow: string
+  title: string
+  message: string
+  /** Small print under the message, e.g. the reference for a crash. */
+  detail?: React.ReactNode
+  actions: React.ReactNode
+  className?: string
+}) {
+  return (
+    <div
+      className={cn(
+        "flex flex-1 items-center justify-center px-5 py-12 sm:px-8",
+        className
+      )}
+    >
+      <div className="border-n-200 flex w-full max-w-[520px] flex-col gap-4 rounded-[14px] border bg-white p-7 sm:p-8">
+        <p className="text-p-600 m-0 font-mono text-xs tracking-[0.08em] uppercase">
+          {eyebrow}
+        </p>
+        <h1 className="font-heading m-0 text-[26px] font-bold tracking-[-0.015em]">
+          {title}
+        </h1>
+        <p className="text-n-600 m-0 text-[14.5px] leading-relaxed">{message}</p>
+        {detail}
+        <div className="border-n-200 mt-2 flex flex-wrap gap-2.5 border-t pt-5">
+          {actions}
+        </div>
+      </div>
+    </div>
+  )
+}
+
 /** Solid petrol button — the design's primary action. */
 export const primaryButtonClass =
   "bg-p-500 flex items-center gap-[7px] rounded-md px-[15px] py-2.5 text-sm font-semibold text-white shadow-[0_3px_10px_rgba(14,124,123,0.22)] transition-[filter] hover:brightness-[1.06] disabled:opacity-60"

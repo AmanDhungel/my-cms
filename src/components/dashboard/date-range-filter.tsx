@@ -1,18 +1,35 @@
 "use client"
 
 import * as React from "react"
+import dynamic from "next/dynamic"
 import { format } from "date-fns"
 import type { DateRange } from "react-day-picker"
 import { cn } from "cn"
 
-import { Calendar } from "@/components/ui/calendar"
 import {
   Popover,
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover"
+import { Skeleton } from "@/components/ui/skeleton"
 
 export type { DateRange }
+
+/*
+ * react-day-picker is most of this control's weight, and most visits never
+ * open it. Its code is fetched when the trigger is pointed at or focused —
+ * usually done by the time it is clicked — rather than with the page.
+ */
+const loadCalendar = () =>
+  import("@/components/ui/calendar").then((mod) => mod.Calendar)
+
+const Calendar = dynamic(loadCalendar, {
+  loading: () => <Skeleton className="m-2 h-[236px] w-[196px] rounded-md" />,
+})
+
+function preloadCalendar() {
+  void loadCalendar()
+}
 
 /**
  * The shadcn range picker, dressed as one of the filter controls beside it.
@@ -35,6 +52,8 @@ export function DateRangeFilter({
       <Popover open={open} onOpenChange={setOpen}>
         <PopoverTrigger
           aria-label="Date range"
+          onPointerEnter={preloadCalendar}
+          onFocus={preloadCalendar}
           className={cn(
             "border-n-200 flex items-center gap-2 rounded-md border bg-white px-2.5 py-2 text-[13px] transition-colors",
             value?.from

@@ -1,7 +1,12 @@
 import { HttpError, handleApiError, ok } from "@/lib/api-response"
+import { logAdminAction } from "@/lib/auth/admin-audit"
 import { requireSuperAdmin } from "@/lib/auth/guards"
 import { connectToDatabase } from "@/lib/mongodb"
-import { WorkspaceInvite, toWorkspaceInviteDTO } from "@/models/workspace-invite"
+import {
+  WorkspaceInvite,
+  inviteState,
+  toWorkspaceInviteDTO,
+} from "@/models/workspace-invite"
 
 export const runtime = "nodejs"
 
@@ -14,7 +19,7 @@ export async function DELETE(
   ctx: RouteContext<"/api/admin/invites/[id]">
 ) {
   try {
-    await requireSuperAdmin()
+    const admin = await requireSuperAdmin()
     const { id } = await ctx.params
 
     await connectToDatabase()
@@ -27,8 +32,18 @@ export async function DELETE(
       throw new HttpError(409, "That invite has already been used")
     }
 
+    const before = inviteState(invite)
     invite.revokedAt = new Date()
     await invite.save()
+
+    await logAdminAction(admin, {
+      action: "workspace_invite_revoked",
+      targetKind: "workspace_invite",
+      targetId: invite._id,
+      targetLabel: invite.email ?? invite.businessName ?? "open link",
+      before,
+      after: "revoked",
+    })
 
     return ok({ invite: toWorkspaceInviteDTO(invite) })
   } catch (error) {

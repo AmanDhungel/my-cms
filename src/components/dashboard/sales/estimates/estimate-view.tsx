@@ -38,6 +38,7 @@ import {
   useEstimate,
   useEstimateStatus,
 } from "@/lib/queries"
+import { useViewer } from "@/lib/use-viewer"
 import type { EstimateDTO } from "@/models/estimate"
 
 /**
@@ -57,6 +58,7 @@ export function EstimateView({
   today: string
 }) {
   const router = useRouter()
+  const { isOwner } = useViewer()
   const query = useEstimate(id)
   const status = useEstimateStatus(id)
   const duplicate = useDuplicateEstimate(id)
@@ -72,7 +74,9 @@ export function EstimateView({
     )
   }
 
-  if (query.isPending) {
+  // Once deleted, the page is on its way out: hold the skeleton rather than
+  // flash "couldn't load" at an estimate that is gone on purpose.
+  if (query.isPending || remove.isSuccess) {
     return (
       <DashboardMain>
         <RowsSkeleton rows={5} />
@@ -179,7 +183,8 @@ export function EstimateView({
           >
             Duplicate
           </button>
-          {canDo(state, "delete") ? (
+          {/* Deleting is the owner's alone (lib/auth/permissions.ts). */}
+          {canDo(state, "delete") && isOwner ? (
             <button
               type="button"
               disabled={busy}
@@ -213,29 +218,33 @@ export function EstimateView({
             </span>
           ))}
         </div>
-        <div className="border-n-200 overflow-hidden rounded-[10px] border">
-          <div className="border-n-200 bg-n-100 grid grid-cols-[1.6fr_80px_110px_80px_120px] gap-2 border-b px-3 py-2">
-            {["ITEM", "QTY", "RATE", "DISC", "AMOUNT"].map((head) => (
-              <span key={head} className={cn("text-n-500 font-mono text-[10.5px] tracking-[0.07em]", head !== "ITEM" && "text-right")}>
-                {head}
-              </span>
+        {/* Five columns don't fit a phone: the table scrolls sideways rather
+            than squeezing the amounts off the edge. */}
+        <div className="border-n-200 overflow-x-auto rounded-[10px] border">
+          <div className="min-w-[560px]">
+            <div className="border-n-200 bg-n-100 grid grid-cols-[1.6fr_80px_110px_80px_120px] gap-2 border-b px-3 py-2">
+              {["ITEM", "QTY", "RATE", "DISC", "AMOUNT"].map((head) => (
+                <span key={head} className={cn("text-n-500 font-mono text-[10.5px] tracking-[0.07em]", head !== "ITEM" && "text-right")}>
+                  {head}
+                </span>
+              ))}
+            </div>
+            {estimate.lines.map((line, index) => (
+              <div key={index} className="border-n-200/70 grid grid-cols-[1.6fr_80px_110px_80px_120px] gap-2 border-b px-3 py-2 last:border-b-0">
+                <span className="text-[13.5px]">
+                  {index + 1}. {line.name}
+                </span>
+                <span className="text-right font-mono text-[13px]">
+                  {quantity(line.qty)} {line.unit}
+                </span>
+                <span className="text-right font-mono text-[13px]">{money(line.price)}</span>
+                <span className="text-n-600 text-right font-mono text-[13px]">
+                  {line.discountPct ? `${quantity(line.discountPct)}%` : "—"}
+                </span>
+                <span className="text-right font-mono text-[13px] font-semibold">{money(line.net)}</span>
+              </div>
             ))}
           </div>
-          {estimate.lines.map((line, index) => (
-            <div key={index} className="border-n-200/70 grid grid-cols-[1.6fr_80px_110px_80px_120px] gap-2 border-b px-3 py-2 last:border-b-0">
-              <span className="text-[13.5px]">
-                {index + 1}. {line.name}
-              </span>
-              <span className="text-right font-mono text-[13px]">
-                {quantity(line.qty)} {line.unit}
-              </span>
-              <span className="text-right font-mono text-[13px]">{money(line.price)}</span>
-              <span className="text-n-600 text-right font-mono text-[13px]">
-                {line.discountPct ? `${quantity(line.discountPct)}%` : "—"}
-              </span>
-              <span className="text-right font-mono text-[13px] font-semibold">{money(line.net)}</span>
-            </div>
-          ))}
         </div>
         <div className="ml-auto flex w-full max-w-[280px] flex-col gap-1">
           <Row label="Subtotal" value={estimate.subtotal} />

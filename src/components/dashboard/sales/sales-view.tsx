@@ -63,9 +63,18 @@ export function SalesView({
   prefillError?: string
 }) {
   const router = useRouter()
-  const [tab, setTab] = React.useState<"bills" | "expenses" | "estimates">(
-    initialTab === "expenses" && !canSeeExpenses ? "bills" : (initialTab ?? "bills")
+  const tabFor = (wanted?: typeof initialTab) =>
+    wanted === "expenses" && !canSeeExpenses ? "bills" : (wanted ?? "bills")
+  const [tab, setTab] = React.useState<"bills" | "expenses" | "estimates">(() =>
+    tabFor(initialTab)
   )
+  // ?tab= can change under a mounted page (a router.replace, back/forward):
+  // follow it, rather than only reading it the first time.
+  const [seenTab, setSeenTab] = React.useState(initialTab)
+  if (seenTab !== initialTab) {
+    setSeenTab(initialTab)
+    setTab(tabFor(initialTab))
+  }
   const [open, setOpen] = React.useState(Boolean(prefill))
   // Set once the bill form saves, so closing it doesn't redirect away.
   const createdRef = React.useRef(false)
@@ -80,6 +89,8 @@ export function SalesView({
 
   const query = useBills()
   const bills = query.data?.bills ?? []
+  // Over every bill, from the server; the list itself is the latest 200.
+  const summary = query.data?.summary
 
   // Every filter puts you back on the first page: page 4 of a list that just
   // became one page long is nothing at all.
@@ -102,22 +113,21 @@ export function SalesView({
 
   const shown = paginate(visible, page, PER_PAGE)
 
-  const issued = bills.filter((bill) => bill.status === "issued")
-  // A quotation is a price offered, not money earned, so it stays out of
-  // every total here and is counted on its own.
-  const sold = issued.filter((bill) => bill.payment !== "quotation")
-  const revenue = sold.reduce((sum, bill) => sum + bill.total, 0)
-  const vat = sold.reduce((sum, bill) => sum + bill.vatAmount, 0)
-
-  // What is still owed, counting instalments already received: a 29,500 bill
-  // with 5,000 paid against it leaves 24,500, not the whole thing.
-  const owed = issued
-    .filter((bill) => bill.payment !== "cheque")
-    .reduce((sum, bill) => sum + bill.due, 0)
-  const onCheque = issued.filter((bill) => bill.payment === "cheque")
-  const chequeTotal = onCheque.reduce((sum, bill) => sum + bill.due, 0)
-  const partPaid = issued.filter((bill) => bill.paid > 0 && bill.due > 0).length
-  const quotes = issued.filter((bill) => bill.payment === "quotation")
+  /*
+   * A quotation is a price offered, not money earned, so it stays out of
+   * every total here and is counted on its own. What is still owed counts
+   * instalments already received: a 29,500 bill with 5,000 paid against it
+   * leaves 24,500. All of it is added up on the server over every bill
+   * (lib/payments.ts salesSummary), not over the page loaded here.
+   */
+  const soldCount = summary?.bills ?? 0
+  const quoteCount = summary?.quotations ?? 0
+  const revenue = summary?.billed ?? 0
+  const vat = summary?.vat ?? 0
+  const owed = summary?.owed ?? 0
+  const chequeCount = summary?.onCheque ?? 0
+  const chequeTotal = summary?.chequeDue ?? 0
+  const partPaid = summary?.partPaid ?? 0
 
   return (
     <DashboardMain className="gap-5">
@@ -177,7 +187,7 @@ export function SalesView({
           kinds={EXPENSE_KINDS}
           // What was billed over the same bills this page is showing, so the
           // ledger can answer "and what is left of it".
-          revenue={revenue}
+          revenue={summary ? revenue : undefined}
         />
       ) : (
         <>
@@ -188,10 +198,10 @@ export function SalesView({
         <div className="grid gap-3.5 sm:grid-cols-2 xl:grid-cols-4">
           <StatCard
             label="BILLS"
-            value={sold.length}
+            value={soldCount}
             hint={
-              quotes.length > 0
-                ? `and ${quotes.length} quotation${quotes.length === 1 ? "" : "s"}`
+              quoteCount > 0
+                ? `and ${quoteCount} quotation${quoteCount === 1 ? "" : "s"}`
                 : undefined
             }
           />
@@ -201,8 +211,8 @@ export function SalesView({
             value={money(owed)}
             accent={owed > 0}
             hint={
-              onCheque.length > 0
-                ? `plus ${money(chequeTotal)} on ${onCheque.length} cheque${onCheque.length === 1 ? "" : "s"}`
+              chequeCount > 0
+                ? `plus ${money(chequeTotal)} on ${chequeCount} cheque${chequeCount === 1 ? "" : "s"}`
                 : partPaid > 0
                   ? `${partPaid} bill${partPaid === 1 ? "" : "s"} part paid`
                   : undefined
@@ -268,6 +278,7 @@ export function SalesView({
                   value={search}
                   onChange={(event) => change(setSearch)(event.target.value)}
                   placeholder="Search bills"
+                  aria-label="Search bills"
                   className="text-n-900 placeholder:text-n-400 w-full border-none bg-transparent text-[13.5px] outline-none"
                 />
               </label>
@@ -367,6 +378,13 @@ export function SalesView({
             </div>
           ) : null}
 
+          {query.data?.truncated ? (
+            <p className="text-n-500 border-n-200 m-0 border-b px-[18px] py-2.5 text-[12.5px]">
+              Showing your latest {bills.length} of {summary?.count ?? bills.length} bills —
+              the search and filters look through these. The totals above count every one.
+            </p>
+          ) : null}
+
           <Pagination
             page={shown.page}
             pageCount={shown.pageCount}
@@ -391,6 +409,7 @@ export function SalesView({
           // Closing a conversion without saving leaves the estimate as it
           // was; after a save the bill page is where this goes instead.
           if (prefill && !createdRef.current) {
+            setTab("estimates")
             router.replace("/dashboard/sales?tab=estimates")
           }
         }}

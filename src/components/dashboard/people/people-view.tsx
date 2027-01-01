@@ -8,6 +8,7 @@ import { cn } from "cn"
 import { InviteDialog } from "@/components/dashboard/people/invite-dialog"
 import { MemberDialog } from "@/components/dashboard/people/member-dialog"
 import { RemoveMemberDialog } from "@/components/dashboard/people/remove-member-dialog"
+import { ResetLinkDialog } from "@/components/auth/reset-link-dialog"
 import { initialsOf } from "@/components/dashboard/viewer"
 import { PlusIcon } from "@/components/dashboard/nav-icons"
 import {
@@ -39,6 +40,7 @@ export function PeopleView({
   members,
   invites,
   workspaceWeek,
+  timeZone = "UTC",
 }: {
   canManage: boolean
   viewerId: string
@@ -47,6 +49,12 @@ export function PeopleView({
   invites: InviteDTO[]
   /** The standard week, shown against anyone who just follows it. */
   workspaceWeek: WeekPattern | null
+  /**
+   * The workspace's zone, for dates. This renders on the server first, so a
+   * date formatted in whatever zone each side happens to run in can differ
+   * between the two; a fixed zone can't.
+   */
+  timeZone?: string
 }) {
   const router = useRouter()
   const [filter, setFilter] = React.useState<Filter>("all")
@@ -54,6 +62,11 @@ export function PeopleView({
   const [dialogOpen, setDialogOpen] = React.useState(false)
   const [editing, setEditing] = React.useState<UserDTO | null>(null)
   const [removing, setRemoving] = React.useState<UserDTO | null>(null)
+  // A one-time password reset link (api/password-resets): never for
+  // yourself, and for another owner only from the workspace's own owner.
+  const [resetting, setResetting] = React.useState<UserDTO | null>(null)
+  const mayReset = (member: UserDTO) =>
+    member.id !== viewerId && (member.role !== "owner" || viewerId === ownerId)
 
   const needle = query.trim().toLowerCase()
   const visible = members.filter((member) => {
@@ -202,7 +215,7 @@ export function PeopleView({
             </span>
 
             {canManage && member.status === "active" ? (
-              <div className="flex gap-2 lg:justify-end">
+              <div className="flex flex-wrap gap-2 lg:justify-end">
                 <button
                   type="button"
                   onClick={() => setEditing(member)}
@@ -219,6 +232,15 @@ export function PeopleView({
                     Remove
                   </button>
                 )}
+                {mayReset(member) ? (
+                  <button
+                    type="button"
+                    onClick={() => setResetting(member)}
+                    className="border-n-300 text-n-700 hover:bg-n-100 rounded-md border bg-white px-2.5 py-1.5 text-[12.5px] font-semibold"
+                  >
+                    Reset link
+                  </button>
+                ) : null}
               </div>
             ) : (
               <span />
@@ -280,7 +302,8 @@ export function PeopleView({
                 </span>
               </div>
               <span className="text-a-700 bg-a-50 rounded px-2 py-1 font-mono text-[10.5px]">
-                EXPIRES {new Date(invite.expiresAt).toLocaleDateString("en-GB")}
+                EXPIRES{" "}
+                {new Date(invite.expiresAt).toLocaleDateString("en-GB", { timeZone })}
               </span>
             </div>
           ))
@@ -298,6 +321,16 @@ export function PeopleView({
             setEditing(null)
             router.refresh()
           }}
+        />
+      ) : null}
+
+      {resetting ? (
+        <ResetLinkDialog
+          key={resetting.id}
+          person={resetting}
+          as="owner"
+          open
+          onClose={() => setResetting(null)}
         />
       ) : null}
 

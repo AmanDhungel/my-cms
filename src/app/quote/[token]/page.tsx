@@ -31,7 +31,7 @@ export default async function QuotePage({
   return (
     <QuoteReview
       token={token}
-      initial={toPublicQuote(found.bill, found.businessName)}
+      initial={toPublicQuote(found.bill, found.businessName, found.timeZone)}
     />
   )
 }

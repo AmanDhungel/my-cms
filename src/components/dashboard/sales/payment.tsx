@@ -57,12 +57,18 @@ export function PaymentPicker({
   chequeNo,
   onChequeNo,
   disabled,
+  locked = [],
+  lockedHint,
 }: {
   value: BillPayment
   onChange: (next: BillPayment) => void
   chequeNo: string
   onChequeNo: (next: string) => void
   disabled?: boolean
+  /** Options this viewer may not pick: still shown, so the state reads true. */
+  locked?: readonly BillPayment[]
+  /** Why a locked option can't be picked, as its tooltip. */
+  lockedHint?: string
 }) {
   return (
     <div className="flex flex-wrap items-center gap-2.5">
@@ -72,7 +78,8 @@ export function PaymentPicker({
             key={option}
             type="button"
             onClick={() => onChange(option)}
-            disabled={disabled}
+            disabled={disabled || locked.includes(option)}
+            title={locked.includes(option) ? lockedHint : undefined}
             aria-pressed={value === option}
             className={cn(
               "rounded-[5px] px-3 py-1.5 text-[12.5px] transition-colors disabled:opacity-60",

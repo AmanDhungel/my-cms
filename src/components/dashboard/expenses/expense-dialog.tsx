@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from "react"
+import { useSession } from "next-auth/react"
 import { toast } from "sonner"
 import { cn } from "cn"
 
@@ -49,6 +50,9 @@ import {
   useUpdateExpense,
 } from "@/lib/queries"
 import { loadExpenseSchemas } from "@/lib/lazy-schemas"
+import { toPaisa } from "@/lib/allocations"
+import { purchasePaidPaisa } from "@/lib/settlement"
+import { useUnsavedGuard } from "@/lib/use-unsaved-guard"
 import type { ExpenseDTO } from "@/models/expense"
 import {
   PAYMENT_METHODS,
@@ -57,6 +61,8 @@ import {
 } from "@/lib/work-constants"
 
 type Errors = Partial<Record<string, string>>
+
+const DISCARD = "Discard what you've entered here?"
 
 const METHOD_LABELS: Record<PaymentMethod, string> = {
   cash: "Cash",
@@ -100,9 +106,20 @@ export function ExpenseDialog({
   editing?: ExpenseDTO | null
 }) {
   const correcting = Boolean(editing)
+  /*
+   * Escape and a click outside close the dialog without going through the
+   * body's own Cancel button, so the body lends the dialog its check: with
+   * unsaved changes, closing asks first.
+   */
+  const mayCloseRef = React.useRef<() => boolean>(() => true)
 
   return (
-    <Dialog open={open} onOpenChange={(next) => (next ? null : onClose())}>
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!next && mayCloseRef.current()) onClose()
+      }}
+    >
       <DialogContent
         overlayClassName={emsDialogOverlay}
         className={cn(
@@ -123,6 +140,7 @@ export function ExpenseDialog({
             initialKind={initialKind}
             editing={editing ?? null}
             correcting={correcting}
+            mayCloseRef={mayCloseRef}
           />
         ) : null}
       </DialogContent>
@@ -137,6 +155,7 @@ function Body({
   initialKind,
   editing,
   correcting,
+  mayCloseRef,
 }: {
   onClose: () => void
   today: string
@@ -144,6 +163,7 @@ function Body({
   initialKind?: ExpenseKind
   editing: ExpenseDTO | null
   correcting: boolean
+  mayCloseRef: React.RefObject<() => boolean>
 }) {
   const [kind, setKind] = React.useState<ExpenseKind>(
     editing?.kind ?? initialKind ?? kinds[0] ?? "other"
@@ -185,6 +205,54 @@ function Body({
     }))
   )
   const [errors, setErrors] = React.useState<Errors>({})
+
+  // Changed since the dialog opened: then closing it asks first.
+  const form = JSON.stringify([
+    kind,
+    payee,
+    partyId,
+    allocation,
+    onCredit,
+    paidNow,
+    dueDate,
+    employeeId,
+    amount,
+    method,
+    reference,
+    note,
+    spentOn,
+    lines.map(({ itemId, qty, cost }) => [itemId, qty, cost]),
+  ])
+  const [opened] = React.useState(form)
+  const dirty = form !== opened
+  useUnsavedGuard(dirty, DISCARD)
+
+  function requestClose() {
+    if (dirty && !window.confirm(DISCARD)) return false
+    return true
+  }
+
+  React.useEffect(() => {
+    mayCloseRef.current = requestClose
+  })
+
+  /*
+   * Paid against it since, from the Payments page: part of what is paid,
+   * which this form can't undo — "paid in full now" pays only the rest.
+   */
+  const later = editing
+    ? Math.max(0, (editing.paid ?? 0) - (editing.paidAtTime ?? 0))
+    : 0
+  /*
+   * Its cash row is the owner's money record. A supervisor can correct the
+   * purchase, but not what was paid at the time or how (the server refuses
+   * it), so those fields are shown and locked, and left out of the save.
+   */
+  const session = useSession()
+  const cashRowLocked =
+    Boolean(editing && (editing.paidAtTime ?? 0) > 0) &&
+    session.status === "authenticated" &&
+    session.data?.user?.role !== "owner"
 
   const buying = movesStock(kind)
   const payroll = isPayroll(kind)
@@ -262,8 +330,21 @@ function Body({
     cost: Number(line.cost) || 0,
   }))
   const total = buying ? linesTotal(priced) : Number(amount) || 0
-  // What leaves an account now: all of it, or the part paid on a credit purchase.
-  const paidAmount = onCredit ? Math.min(total, Math.max(0, Number(paidNow) || 0)) : total
+  // What leaves an account now: all of it (less anything paid since), or
+  // the part paid on a credit purchase. Locked, it is what the server will
+  // keep: paid in full stays in full at the new total, a part stays put.
+  const paidAmount = cashRowLocked
+    ? purchasePaidPaisa({
+        amountPaisa: toPaisa(total),
+        laterPaisa: toPaisa(later),
+        previous: {
+          amountPaisa: toPaisa(editing?.amount ?? 0),
+          paidPaisa: toPaisa(editing?.paidAtTime ?? 0),
+        },
+      }) / 100
+    : onCredit
+      ? Math.min(Math.max(0, total - later), Math.max(0, Number(paidNow) || 0))
+      : Math.max(0, total - later)
 
   async function submit() {
     if (mutation.isPending) return
@@ -286,13 +367,19 @@ function Body({
       partyId: partyId || undefined,
       // Nothing for cash; one account, or a split, for anything else.
       ...(paidAmount > 0 ? allocationPayload(allocation, method, fallbackAccount) : {}),
-      // "Paid in full" sends the whole amount on an edit (it may have been on
-      // credit before); a new one leaves it out, which the server reads the same.
-      ...(onCredit
-        ? { paidNow: paidAmount, ...(dueDate ? { dueDate } : {}) }
-        : editing
-          ? { paidNow: total }
-          : {}),
+      // "Paid in full" sends what is left after any later payments on an
+      // edit (it may have been on credit before); a new one leaves it out,
+      // which the server reads the same. A locked cash row sends nothing,
+      // which the server reads as "as it was".
+      ...(cashRowLocked
+        ? dueDate
+          ? { dueDate }
+          : {}
+        : onCredit
+          ? { paidNow: paidAmount, ...(dueDate ? { dueDate } : {}) }
+          : editing
+            ? { paidNow: Math.max(0, total - later) }
+            : {}),
       employeeId: payroll && employeeId ? employeeId : undefined,
       amount: buying ? undefined : amount || 0,
       method,
@@ -330,10 +417,17 @@ function Body({
         })
       )
     }
-    if (onCredit && (Number(paidNow) || 0) > total) {
-      next.paidNow = "That is more than it comes to"
+    if (!cashRowLocked && onCredit && (Number(paidNow) || 0) + later > total) {
+      next.paidNow =
+        later > 0
+          ? `Only ${money(Math.max(0, total - later))} is left to pay — ${money(later)} was paid against it later`
+          : "That is more than it comes to"
     }
-    if (onCredit && !partyId) {
+    if (later > total) {
+      next[buying ? "lines" : "amount"] =
+        `${money(later)} has already been paid against this purchase, so it can't come to less than that`
+    }
+    if (!cashRowLocked && onCredit && !partyId) {
       next.partyId = "Pick the party you owe the rest to"
       next.payee ??= "Pick the party you owe the rest to — save them as a party first"
     }
@@ -514,6 +608,8 @@ function Body({
             <FieldLabel>Method</FieldLabel>
             <select
               value={method}
+              disabled={cashRowLocked}
+              title={cashRowLocked ? "Only the owner can change how it was paid" : undefined}
               onChange={(event) => {
                 const next = event.target.value as PaymentMethod
                 setMethod(next)
@@ -525,7 +621,7 @@ function Body({
                   allocations: undefined,
                 }))
               }}
-              className={cn(inputClass, "cursor-pointer")}
+              className={cn(inputClass, "cursor-pointer disabled:cursor-not-allowed disabled:opacity-70")}
             >
               {PAYMENT_METHODS.map((option) => (
                 <option key={option} value={option}>
@@ -541,14 +637,25 @@ function Body({
             <input
               type="checkbox"
               checked={!onCredit}
+              disabled={cashRowLocked}
               onChange={(event) => {
                 setOnCredit(!event.target.checked)
                 setErrors((prev) => ({ ...prev, paidNow: undefined, partyId: undefined }))
               }}
               className="accent-p-500 size-4"
             />
-            Paid in full now
+            {later > 0 ? "Rest paid in full now" : "Paid in full now"}
           </label>
+          {later > 0 ? (
+            <span className="text-n-600 text-[12.5px]">
+              {money(later)} was paid against it since, on the Payments page.
+            </span>
+          ) : null}
+          {cashRowLocked ? (
+            <span className="text-n-500 text-[12.5px]">
+              Only the owner can change what was paid at the time, or how.
+            </span>
+          ) : null}
           {onCredit ? (
             <>
               <div className="grid gap-3 sm:grid-cols-2">
@@ -560,6 +667,7 @@ function Body({
                     step="0.01"
                     inputMode="decimal"
                     value={paidNow}
+                    disabled={cashRowLocked}
                     onChange={(event) => {
                       setPaidNow(event.target.value)
                       setErrors((prev) => ({ ...prev, paidNow: undefined }))
@@ -581,7 +689,7 @@ function Body({
                 </label>
               </div>
               <span className="text-n-600 text-[12.5px]">
-                {money(Math.max(0, total - paidAmount))} left to pay
+                {money(Math.max(0, total - paidAmount - later))} left to pay
                 {payee ? ` to ${payee}` : ""} — it shows under To pay until you
                 record a payment against it.
               </span>
@@ -655,7 +763,9 @@ function Body({
       <DialogFooter className="mt-1 gap-2 sm:gap-2">
         <button
           type="button"
-          onClick={onClose}
+          onClick={() => {
+            if (requestClose()) onClose()
+          }}
           className="border-n-300 text-n-700 hover:bg-n-100 rounded-md border bg-white px-4 py-2.5 text-[13.5px] font-semibold"
         >
           Cancel

@@ -48,12 +48,15 @@ import {
   useInventoryItems,
 } from "@/lib/queries"
 import { quantity, totalsOf } from "@/lib/billing"
+import { useUnsavedGuard } from "@/lib/use-unsaved-guard"
 import { billSchema } from "@/lib/validations/sales"
 import type { BillPayment, BillSource } from "@/lib/work-constants"
 import type { BillDTO } from "@/models/bill"
 import type { CustomerDTO } from "@/models/customer"
 
 type Errors = Partial<Record<string, string>>
+
+const DISCARD = "Discard this bill? Nothing has been saved yet."
 
 /**
  * A sale started from an estimate ("Convert to sale"). Built on the server
@@ -89,8 +92,20 @@ export function BillDialog({
   /** Start from an estimate instead of a blank sheet. */
   prefill?: BillPrefill
 }) {
+  /*
+   * Escape and a click outside close the dialog without going through the
+   * body's own Cancel button, so the body lends the dialog its check: with
+   * unsaved changes, closing asks first.
+   */
+  const mayCloseRef = React.useRef<() => boolean>(() => true)
+
   return (
-    <Dialog open={open} onOpenChange={(next) => (next ? null : onClose())}>
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!next && mayCloseRef.current()) onClose()
+      }}
+    >
       <DialogContent
         overlayClassName={emsDialogOverlay}
         className={cn(
@@ -102,6 +117,7 @@ export function BillDialog({
         {open ? (
           <Body
             onClose={onClose}
+            mayCloseRef={mayCloseRef}
             onCreated={onCreated}
             vatRate={vatRate}
             today={today ?? new Date().toISOString().slice(0, 10)}
@@ -115,12 +131,14 @@ export function BillDialog({
 
 function Body({
   onClose,
+  mayCloseRef,
   onCreated,
   vatRate,
   today,
   prefill,
 }: {
   onClose: () => void
+  mayCloseRef: React.RefObject<() => boolean>
   onCreated?: (bill: BillDTO) => void
   vatRate: number
   today: string
@@ -177,6 +195,7 @@ function Body({
       prefill={prefill}
       onBack={() => setSource(null)}
       onClose={onClose}
+      mayCloseRef={mayCloseRef}
       onCreated={onCreated}
     />
   )
@@ -210,6 +229,7 @@ function Editor({
   prefill,
   onBack,
   onClose,
+  mayCloseRef,
   onCreated,
 }: {
   source: BillSource
@@ -218,6 +238,7 @@ function Editor({
   prefill?: BillPrefill
   onBack: () => void
   onClose: () => void
+  mayCloseRef: React.RefObject<() => boolean>
   onCreated?: (bill: BillDTO) => void
 }) {
   const fromInventory = source === "inventory"
@@ -248,6 +269,37 @@ function Editor({
   const [customerDialogOpen, setCustomerDialogOpen] = React.useState(false)
   // Money taken at the till, and when the rest is due (received-now.tsx).
   const [received, setReceived] = React.useState<ReceivedDraft>(emptyReceived)
+
+  // Anything typed since it opened — measured against how it opened, so a
+  // sale prefilled from an estimate isn't "changed" until someone changes it.
+  const snapshot = JSON.stringify({
+    customer,
+    customerId,
+    lines,
+    groups,
+    withVat,
+    payment,
+    chequeNo,
+    note,
+    received,
+  })
+  const [opened] = React.useState(snapshot)
+  const dirty = snapshot !== opened
+
+  useUnsavedGuard(dirty, DISCARD)
+
+  function requestClose() {
+    if (dirty && !window.confirm(DISCARD)) return false
+    return true
+  }
+
+  React.useEffect(() => {
+    mayCloseRef.current = requestClose
+    // Back on the source picker there is nothing left to lose.
+    return () => {
+      mayCloseRef.current = () => true
+    }
+  })
   // The account last used with how the money came in, else the default one.
   const fallbackAccount = useAccountFor(
     payment === "cheque" ? "cheque" : received.method
@@ -389,7 +441,10 @@ function Editor({
           {prefill ? null : (
             <button
               type="button"
-              onClick={onBack}
+              onClick={() => {
+                // Switching kind starts the lines again from nothing.
+                if (requestClose()) onBack()
+              }}
               className="text-p-600 text-[12.5px] font-semibold"
             >
               change
@@ -618,7 +673,9 @@ function Editor({
       <DialogFooter className="gap-2 sm:gap-2.5">
         <button
           type="button"
-          onClick={onClose}
+          onClick={() => {
+            if (requestClose()) onClose()
+          }}
           className="border-n-300 text-n-700 hover:bg-n-100 rounded-md border bg-white px-4 py-2.5 text-sm font-semibold"
         >
           Cancel

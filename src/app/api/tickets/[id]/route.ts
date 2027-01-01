@@ -28,7 +28,9 @@ export async function GET(
       { path: "project", select: "name" },
     ])
 
-    const history = await CheckIn.find({ ticket: ticket._id }).sort({ at: -1 }).limit(50)
+    const history = await CheckIn.find({ ticket: ticket._id, business: ticket.business })
+      .sort({ at: -1 })
+      .limit(50)
 
     return ok({
       ticket: toTicketDTO(ticket, viewer.id),
@@ -77,9 +79,11 @@ export async function PATCH(
     const added = crew.filter((member) => !before.has(String(member._id)))
 
     // Taking someone off while they are standing on site would strip their
-    // open check-in, so that has to be closed out first.
+    // open check-in, so that has to be closed out first. Only assignees being
+    // removed count: a supervisor checked in to a ticket they were never on
+    // isn't being removed by any edit, and mustn't block every one.
     const stranded = (ticket.openCheckIns ?? []).find(
-      (entry) => !after.has(String(entry.user))
+      (entry) => before.has(String(entry.user)) && !after.has(String(entry.user))
     )
 
     if (stranded) {

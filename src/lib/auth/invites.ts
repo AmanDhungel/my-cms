@@ -2,6 +2,7 @@ import { HttpError } from "@/lib/api-response"
 import { connectToDatabase } from "@/lib/mongodb"
 import { Business } from "@/models/business"
 import { Invite, hashInviteToken, type InviteRole } from "@/models/invite"
+import { User } from "@/models/user"
 
 export type PendingInvite = {
   id: string
@@ -14,6 +15,13 @@ export type PendingInvite = {
   businessId: string
   businessName: string
   expiresAt: string
+  /**
+   * The address already has an EMS account (one let go by another
+   * workspace). Joining then means proving its current password rather than
+   * choosing a new one. Told only to whoever holds the link — the person it
+   * was addressed to.
+   */
+  hasAccount: boolean
 }
 
 /**
@@ -31,11 +39,14 @@ export async function findPendingInvite(
     throw new HttpError(404, "That invite link is no longer valid")
   }
 
-  const business = await Business.findById(invite.business)
+  const business = await Business.findById(invite.business).select("name blockedAt")
 
-  if (!business) {
+  // A blocked workspace takes nobody new in: its link reads as dead too.
+  if (!business || business.blockedAt) {
     throw new HttpError(404, "That invite link is no longer valid")
   }
+
+  const hasAccount = Boolean(await User.exists({ email: invite.email }))
 
   return {
     id: String(invite._id),
@@ -48,5 +59,6 @@ export async function findPendingInvite(
     businessId: String(invite.business),
     businessName: business.name,
     expiresAt: invite.expiresAt.toISOString(),
+    hasAccount,
   }
 }

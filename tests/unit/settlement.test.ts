@@ -1,7 +1,15 @@
 import assert from "node:assert/strict"
 import { describe, it } from "node:test"
 
-import { daysPastDue, dueOn, purchasePaidPaisa, settleStatus } from "@/lib/settlement"
+import {
+  daysPastDue,
+  dueOn,
+  nextBillPayment,
+  purchaseEditProblem,
+  purchasePaidPaisa,
+  settleStatus,
+} from "@/lib/settlement"
+import { hasPaisaPrecision } from "@/lib/validations/money"
 
 const status = (total: number, paid: number, due: number, dueDay: string, today: string) =>
   settleStatus({ totalPaisa: total, paidPaisa: paid, duePaisa: due, dueOn: dueDay, today })
@@ -61,5 +69,104 @@ describe("paid now on a purchase", () => {
       purchasePaidPaisa({ amountPaisa: 1500, previous: { amountPaisa: 5000, paidPaisa: 2000 } }),
       1500
     )
+  })
+})
+
+describe("paid now on a purchase with later payments against it", () => {
+  it("paid in full stays in full, less what was paid since", () => {
+    // 5,000, of which 2,000 at the time and 3,000 later: settled. Raised to
+    // 7,000, "in full" at the time is 7,000 − 3,000, not 7,000 again.
+    assert.equal(
+      purchasePaidPaisa({
+        amountPaisa: 7000,
+        laterPaisa: 3000,
+        previous: { amountPaisa: 5000, paidPaisa: 2000 },
+      }),
+      4000
+    )
+  })
+
+  it("a credit purchase keeps its part, within what is left after them", () => {
+    assert.equal(
+      purchasePaidPaisa({
+        amountPaisa: 5000,
+        laterPaisa: 1000,
+        previous: { amountPaisa: 5000, paidPaisa: 2000 },
+      }),
+      2000
+    )
+    assert.equal(
+      purchasePaidPaisa({
+        amountPaisa: 2500,
+        laterPaisa: 1000,
+        previous: { amountPaisa: 5000, paidPaisa: 2000 },
+      }),
+      1500
+    )
+  })
+
+  it("refuses an amount below what was paid since, or paying past the total", () => {
+    assert.equal(purchaseEditProblem({ amountPaisa: 5000, paidPaisa: 2000, laterPaisa: 3000 }), null)
+    assert.equal(
+      purchaseEditProblem({ amountPaisa: 2000, paidPaisa: 0, laterPaisa: 3000 })?.field,
+      "amount"
+    )
+    const over = purchaseEditProblem({ amountPaisa: 5000, paidPaisa: 2500, laterPaisa: 3000 })
+    assert.equal(over?.field, "paidNow")
+    assert.match(over?.message ?? "", /Only 20\.00 is left to pay — 30\.00 was paid/)
+    assert.equal(
+      purchaseEditProblem({ amountPaisa: 5000, paidPaisa: 5001, laterPaisa: 0 })?.message,
+      "That is more than it comes to"
+    )
+  })
+})
+
+describe("a bill's flag after its payments change", () => {
+  const bill = { totalPaisa: 10000 }
+
+  it("is paid, and remembered as settled by payments, once they cover it", () => {
+    assert.deepEqual(
+      nextBillPayment({ ...bill, payment: "unpaid", paidPaisa: 10000 }),
+      { payment: "paid", settledByPayments: true }
+    )
+    assert.deepEqual(
+      nextBillPayment({ ...bill, payment: "cheque", paidPaisa: 12000 }),
+      { payment: "paid", settledByPayments: true }
+    )
+  })
+
+  it("reopens a bill the payments settled when the only one goes", () => {
+    assert.deepEqual(
+      nextBillPayment({ ...bill, payment: "paid", settledByPayments: true, paidPaisa: 0 }),
+      { payment: "unpaid", settledByPayments: false }
+    )
+  })
+
+  it("keeps the old rule for a bill marked paid by hand", () => {
+    // No payment behind it at all: the owner's word stands.
+    assert.equal(nextBillPayment({ ...bill, payment: "paid", paidPaisa: 0 }), null)
+    // Some payment still against it: owing again, as before.
+    assert.deepEqual(nextBillPayment({ ...bill, payment: "paid", paidPaisa: 4000 }), {
+      payment: "unpaid",
+      settledByPayments: false,
+    })
+    // Covered, and already paid: nothing to change.
+    assert.equal(nextBillPayment({ ...bill, payment: "paid", paidPaisa: 10000 }), null)
+  })
+
+  it("leaves quotations and unpaid bills short of the total alone", () => {
+    assert.equal(nextBillPayment({ ...bill, payment: "quotation", paidPaisa: 10000 }), null)
+    assert.equal(nextBillPayment({ ...bill, payment: "unpaid", paidPaisa: 4000 }), null)
+  })
+})
+
+describe("money to two decimals", () => {
+  it("accepts rupees and paisa, refuses anything finer", () => {
+    assert.equal(hasPaisaPrecision(10), true)
+    assert.equal(hasPaisaPrecision(10.5), true)
+    assert.equal(hasPaisaPrecision(0.1 + 0.2), true)
+    assert.equal(hasPaisaPrecision(1234567.89), true)
+    assert.equal(hasPaisaPrecision(10.005), false)
+    assert.equal(hasPaisaPrecision(0.001), false)
   })
 })

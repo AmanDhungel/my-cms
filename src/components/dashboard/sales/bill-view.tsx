@@ -36,6 +36,7 @@ import {
   useSetBillPayment,
   useVoidBill,
 } from "@/lib/queries"
+import { useViewer } from "@/lib/use-viewer"
 import type { BillPayment } from "@/lib/work-constants"
 import type { BillDTO } from "@/models/bill"
 
@@ -60,13 +61,25 @@ export function BillView({
   payments,
   business,
   issuedBy,
+  timeZone,
 }: {
   bill: BillDTO
   payments: BillPaymentRow[]
   business: Seller
   issuedBy: string | null
+  /**
+   * The workspace's zone. This renders on the server first, so a time
+   * formatted without it would read in the server's zone there and the
+   * browser's here, and the two would disagree.
+   */
+  timeZone?: string
 }) {
   const router = useRouter()
+  const viewer = useViewer()
+  const isOwner = viewer.isOwner
+  // Hints about what only the owner can do wait for the session, so an
+  // owner never sees one flash up while it loads.
+  const ownerOnlyHint = Boolean(viewer.id) && !isOwner
   const [layout, setLayout] = React.useState<BillLayout>(
     bill.vatRate > 0 ? "tax" : "customer"
   )
@@ -76,6 +89,13 @@ export function BillView({
   const [chequeNo, setChequeNo] = React.useState(bill.chequeNo ?? "")
 
   const settle = useSetBillPayment(bill.id)
+  /*
+   * Marking a bill paid without money behind it, and voiding one that money
+   * has come in against, both rewrite what is owed — the owner's call, and
+   * the server refuses them to anyone else (api/bills/[id]).
+   */
+  const ownerOnlyPayments: readonly BillPayment[] = isOwner ? [] : ["paid"]
+  const mayVoid = isOwner || bill.paid <= 0
 
   /**
    * Picking a state saves at once. A cheque number is typed, so it gets its
@@ -216,6 +236,8 @@ export function BillView({
             chequeNo={chequeNo}
             onChequeNo={setChequeNo}
             disabled={bill.status === "void" || settle.isPending}
+            locked={ownerOnlyPayments}
+            lockedHint="Only the owner can mark a bill paid"
           />
           {payment === "cheque" && chequeNo !== (bill.chequeNo ?? "") ? (
             <button
@@ -230,6 +252,10 @@ export function BillView({
           {bill.status === "void" ? (
             <span className="text-n-500 text-[12.5px]">
               A void bill can&rsquo;t be settled.
+            </span>
+          ) : ownerOnlyHint && bill.payment !== "paid" ? (
+            <span className="text-n-500 text-[12.5px]">
+              Only the owner can mark a bill paid.
             </span>
           ) : null}
         </div>
@@ -269,7 +295,7 @@ export function BillView({
           <a href={mailHref} className={secondaryButtonClass}>
             Email
           </a>
-          {bill.status === "issued" ? (
+          {bill.status === "issued" && mayVoid ? (
             <button
               type="button"
               onClick={() => setConfirmVoid(true)}
@@ -277,6 +303,11 @@ export function BillView({
             >
               Void bill
             </button>
+          ) : bill.status === "issued" && ownerOnlyHint ? (
+            <span className="text-n-500 ml-auto self-center text-[12.5px]">
+              Money has come in against this bill, so only the owner can void
+              it.
+            </span>
           ) : null}
         </div>
 
@@ -320,6 +351,7 @@ export function BillView({
                 {new Date(bill.createdAt).toLocaleString("en-GB", {
                   dateStyle: "medium",
                   timeStyle: "short",
+                  timeZone,
                 })}
               </span>
               <PaymentChip
@@ -509,7 +541,7 @@ export function BillView({
         <p data-no-print className="text-n-500 m-0 text-[13px]">
           This bill was voided
           {bill.voidedAt
-            ? ` on ${new Date(bill.voidedAt).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" })}`
+            ? ` on ${new Date(bill.voidedAt).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short", timeZone })}`
             : ""}
           .{" "}
           {tookStock(bill)
@@ -530,7 +562,7 @@ export function BillView({
 
       {/* Only a quotation is up for discussion; a bill is a charge. */}
       {bill.payment === "quotation" && bill.status === "issued" ? (
-        <QuoteReviewPanel bill={bill} />
+        <QuoteReviewPanel bill={bill} timeZone={timeZone} />
       ) : null}
     </DashboardMain>
   )

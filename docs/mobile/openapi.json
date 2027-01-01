@@ -10150,7 +10150,7 @@
             }
           },
           "429": {
-            "description": "loginEmail 5/15 min or loginIp 20/15 min",
+            "description": "loginFailures 5/15 min per email+IP, loginEmail 50/15 min (failed attempts only), or loginIp 20/15 min",
             "content": {
               "application/json": {
                 "schema": {
@@ -10170,7 +10170,7 @@
             }
           }
         },
-        "x-rate-limit": "loginEmail 5 / 15 min per email; loginIp 20 / 15 min per IP (src/lib/security/limits.ts:7-9)",
+        "x-rate-limit": "loginFailures 5 / 15 min per email+IP (failed attempts only), loginEmail 50 / 15 min per email (failed attempts only), loginIp 20 / 15 min per IP (every attempt) (src/lib/security/limits.ts)",
         "x-side-effects": [
           "activity: login_succeeded | login_failed | login_rate_limited (route.ts:65,77)"
         ],
@@ -10316,7 +10316,7 @@
             }
           }
         },
-        "x-rate-limit": "loginEmail 5 / 15 min per email + loginIp 20 / 15 min per IP — the same buckets as the web sign-in. Exempt from the Origin check (credential in the body, no cookie; src/proxy.ts MOBILE_AUTH_PATHS). mutation limit per IP.",
+        "x-rate-limit": "loginFailures 5 / 15 min per email+IP (failed attempts only), loginEmail 50 / 15 min per email (failed attempts only), loginIp 20 / 15 min per IP (every attempt) — the same buckets as the web sign-in. Exempt from the Origin check (credential in the body, no cookie; src/proxy.ts MOBILE_AUTH_PATHS). mutation limit per IP.",
         "x-side-effects": [
           "MobileSession row (refresh hash, new family)",
           "activity login_succeeded | login_failed | login_rate_limited (known accounts)"

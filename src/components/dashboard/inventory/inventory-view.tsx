@@ -28,6 +28,7 @@ import {
   useInventoryItems,
   type CategoryWithCount,
 } from "@/lib/queries"
+import { money, quantity } from "@/lib/billing"
 import type { ItemDTO } from "@/models/inventory-item"
 import { useViewer } from "@/lib/use-viewer"
 
@@ -124,7 +125,7 @@ export function InventoryView({ today }: { today: string }) {
             accent={low.length > 0}
             hint={low.length > 0 ? "At or below the low-stock mark" : undefined}
           />
-          <StatCard label="STOCK VALUE" value={amount(value)} />
+          <StatCard label="STOCK VALUE" value={money(value)} />
         </div>
       )}
 
@@ -370,12 +371,12 @@ function ItemsPanel({
           </span>
 
           <span className="text-n-700 font-mono text-[12.5px]">
-            {amount(item.price)}
+            {money(item.price)}
           </span>
 
           <span className="flex items-center gap-2">
             <span className="font-mono text-[12.5px] font-semibold">
-              {amount(item.stock)}{" "}
+              {quantity(item.stock)}{" "}
               <span className="text-n-500 font-normal">{item.unit}</span>
             </span>
             <StockChip item={item} />
@@ -546,13 +547,6 @@ function runningOut(item: ItemDTO) {
   return item.stock <= item.lowStockAt
 }
 
-/**
- * Prices and counts share one format. There is no currency on the workspace,
- * so this stays a plain number — the same way advance requests are shown.
- */
-function amount(value: number) {
-  return value.toLocaleString(undefined, { maximumFractionDigits: 2 })
-}
 
 function SearchIcon() {
   return (

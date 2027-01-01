@@ -4,7 +4,7 @@ import { handleApiError, HttpError, ok, readJson } from "@/lib/api-response"
 import { requireRole } from "@/lib/auth/guards"
 import { holdsStock } from "@/lib/billing"
 import { connectToDatabase } from "@/lib/mongodb"
-import { paidByBill } from "@/lib/payments"
+import { paidForBills } from "@/lib/payments"
 import { dayKeyInZone } from "@/lib/time"
 import { billUpdateSchema } from "@/lib/validations/sales"
 import type { BillPayment } from "@/lib/work-constants"
@@ -84,6 +84,14 @@ export async function PATCH(
     // ---- settling it ----
     if ("payment" in values) {
       const next = values.payment
+      // Marking it paid by hand writes off what is owed with no money behind
+      // it, which is the owner's call alone — like deleting a payment.
+      if (next === "paid" && viewer.role !== "owner") {
+        throw new HttpError(
+          403,
+          "Only the owner can mark a bill paid. Record the payment, or ask them."
+        )
+      }
       const session = await mongoose.startSession()
 
       try {
@@ -92,10 +100,15 @@ export async function PATCH(
           // whether stock has to move with it.
           const before = await Bill.findOneAndUpdate(
             { _id: id, business: viewer.businessId, status: "issued" },
+            // Set by hand, so no longer "settled by its payments": a bill
+            // the owner marks paid stays paid whatever the ledger does.
             next === "cheque"
-              ? { $set: { payment: "cheque", chequeNo: values.chequeNo } }
+              ? {
+                  $set: { payment: "cheque", chequeNo: values.chequeNo },
+                  $unset: { settledByPayments: "" },
+                }
               : // A cheque number left behind would outlive the cheque.
-                { $set: { payment: next }, $unset: { chequeNo: "" } },
+                { $set: { payment: next }, $unset: { chequeNo: "", settledByPayments: "" } },
             { new: false, session }
           )
 
@@ -149,7 +162,7 @@ export async function PATCH(
       }
 
       const settled = await Bill.findById(id).orFail()
-      const paid = await paidByBill(viewer.businessId)
+      const paid = await paidForBills(viewer.businessId, [settled._id])
 
       return ok({ bill: toBillDTO(settled, paid.get(id) ?? 0) })
     }
@@ -181,6 +194,22 @@ export async function PATCH(
 
           if (!existing) throw new HttpError(404, "That bill doesn't exist")
           throw new HttpError(409, `${existing.number} is already void`)
+        }
+
+        // Money has come in against it: voiding it strands that money, so
+        // it is the owner's to decide (and to sort out the payments).
+        if (viewer.role !== "owner") {
+          const received = await Payment.exists({
+            business: viewer.businessId,
+            bill: bill._id,
+            direction: "in",
+          }).session(session)
+          if (received) {
+            throw new HttpError(
+              403,
+              `Money has been received against ${bill.number}, so only the owner can void it.`
+            )
+          }
         }
 
         // A quotation never took the stock, so there is none to give back.

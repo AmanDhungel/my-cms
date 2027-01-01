@@ -10,7 +10,15 @@ import { toast } from "sonner"
 import { FieldError, FieldLabel, inputClass } from "@/components/auth/field"
 import { loginSchema, type LoginValues } from "@/lib/validations/auth"
 
-export function LoginForm() {
+export function LoginForm({
+  callbackUrl,
+  notice,
+}: {
+  /** A same-site path to go back to, already checked by the page. */
+  callbackUrl?: string | null
+  /** Why they are here, e.g. after a password change. */
+  notice?: string
+}) {
   const router = useRouter()
   const {
     register,
@@ -41,10 +49,15 @@ export function LoginForm() {
       return
     }
 
-    // An account that is both an owner and a super admin gets to choose;
-    // everyone else goes straight to the shell their role picks.
-    const session = await getSession()
-    router.push(session?.user?.superAdmin ? "/choose" : "/dashboard")
+    // Back to where they were going, when the sign-in gate sent them here.
+    // Otherwise an account that is both an owner and a super admin gets to
+    // choose; everyone else goes straight to the shell their role picks.
+    if (callbackUrl) {
+      router.push(callbackUrl)
+    } else {
+      const session = await getSession()
+      router.push(session?.user?.superAdmin ? "/choose" : "/dashboard")
+    }
     router.refresh()
   }
 
@@ -58,6 +71,15 @@ export function LoginForm() {
           Log in to your workspace
         </h1>
       </div>
+
+      {notice ? (
+        <p
+          role="status"
+          className="border-p-200 bg-p-100 text-p-700 m-0 rounded-md border px-3.5 py-2.5 text-[13.5px] leading-relaxed"
+        >
+          {notice}
+        </p>
+      ) : null}
 
       <form onSubmit={handleSubmit(onSubmit)} className="flex flex-col gap-4">
         <label className="flex flex-col gap-[7px]">
@@ -95,7 +117,7 @@ export function LoginForm() {
             />
             Keep me signed in
           </label>
-          <Link href="/login" className="text-[13.5px] font-medium">
+          <Link href="/forgot" className="text-[13.5px] font-medium">
             Forgot password?
           </Link>
         </div>

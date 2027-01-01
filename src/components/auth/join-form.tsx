@@ -3,7 +3,7 @@
 import { useRouter } from "next/navigation"
 import Link from "next/link"
 import { signIn } from "next-auth/react"
-import { useForm } from "react-hook-form"
+import { useForm, type Resolver } from "react-hook-form"
 import { zodResolver } from "@hookform/resolvers/zod"
 import { toast } from "sonner"
 
@@ -12,9 +12,22 @@ import { ApiRequestError, apiFetch } from "@/lib/api-client"
 import type { PendingInvite } from "@/lib/auth/invites"
 import {
   acceptInviteSchema,
+  adoptInviteSchema,
   type AcceptInviteValues,
+  type AdoptInviteValues,
 } from "@/lib/validations/auth"
 import type { UserDTO } from "@/models/user"
+
+/**
+ * Both kinds of joining share one shape: a new account chooses a password,
+ * an address that already has an account proves the one it uses (the
+ * server checks it and keeps it).
+ */
+type JoinValues = {
+  password?: string
+  currentPassword?: string
+  terms: boolean
+}
 
 export function JoinForm({
   token,
@@ -24,26 +37,36 @@ export function JoinForm({
   invite: PendingInvite
 }) {
   const router = useRouter()
+  const existing = invite.hasAccount
   const {
     register,
     handleSubmit,
     setError,
     formState: { errors, isSubmitting },
-  } = useForm<AcceptInviteValues>({
-    resolver: zodResolver(acceptInviteSchema),
-    defaultValues: { password: "", terms: false },
+  } = useForm<JoinValues>({
+    // Each schema checks its own half of the shared shape.
+    resolver: (existing
+      ? zodResolver(adoptInviteSchema)
+      : zodResolver(acceptInviteSchema)) as unknown as Resolver<JoinValues>,
+    defaultValues: existing
+      ? { currentPassword: "", terms: false }
+      : { password: "", terms: false },
   })
 
-  async function onSubmit(values: AcceptInviteValues) {
+  async function onSubmit(values: JoinValues) {
+    const payload: AcceptInviteValues | AdoptInviteValues = existing
+      ? { currentPassword: values.currentPassword ?? "", terms: values.terms }
+      : { password: values.password ?? "", terms: values.terms }
+
     try {
       await apiFetch<{ user: UserDTO }>(`/api/invites/${token}/accept`, {
         method: "POST",
-        body: JSON.stringify(values),
+        body: JSON.stringify(payload),
       })
     } catch (error) {
       if (error instanceof ApiRequestError) {
         for (const [path, messages] of Object.entries(error.fieldErrors ?? {})) {
-          setError(path as keyof AcceptInviteValues, { message: messages[0] })
+          setError(path as keyof JoinValues, { message: messages[0] })
         }
         toast.error(error.message)
         return
@@ -52,15 +75,16 @@ export function JoinForm({
       return
     }
 
-    // The account exists now; sign in with the password just set.
+    // Signed in with the password just set — or, for an existing account,
+    // the one just proven.
     const result = await signIn("credentials", {
       email: invite.email,
-      password: values.password,
+      password: existing ? values.currentPassword : values.password,
       redirect: false,
     })
 
     if (result?.error) {
-      toast.error("Account created — log in to continue")
+      toast.error(existing ? "You're on the crew — log in to continue" : "Account created — log in to continue")
       router.push("/login")
       return
     }
@@ -79,7 +103,10 @@ export function JoinForm({
           Join {invite.businessName}
         </h1>
         <p className="text-n-600 text-[14.5px] leading-relaxed">
-          Set a password and you&rsquo;re on the crew. Shift {invite.shift}.
+          {existing
+            ? "This address already has an EMS account. Enter the password it uses and you’re on the crew"
+            : "Set a password and you’re on the crew"}
+          . Shift {invite.shift}.
         </p>
       </div>
 
@@ -108,18 +135,37 @@ export function JoinForm({
           />
         </label>
 
-        <label className="flex flex-col gap-[7px]">
-          <FieldLabel>Choose a password</FieldLabel>
-          <input
-            type="password"
-            autoComplete="new-password"
-            placeholder="At least 10 characters"
-            aria-invalid={Boolean(errors.password)}
-            className={inputClass}
-            {...register("password")}
-          />
-          <FieldError message={errors.password?.message} />
-        </label>
+        {existing ? (
+          <label className="flex flex-col gap-[7px]">
+            <FieldLabel>Your current password</FieldLabel>
+            <input
+              type="password"
+              autoComplete="current-password"
+              placeholder="The one you already sign in with"
+              aria-invalid={Boolean(errors.currentPassword)}
+              className={inputClass}
+              {...register("currentPassword")}
+            />
+            <FieldError message={errors.currentPassword?.message} />
+            <span className="text-n-500 text-[12px] leading-relaxed">
+              Forgotten it? Ask whoever sent this invite to get you a password
+              reset link from the platform&rsquo;s administrator.
+            </span>
+          </label>
+        ) : (
+          <label className="flex flex-col gap-[7px]">
+            <FieldLabel>Choose a password</FieldLabel>
+            <input
+              type="password"
+              autoComplete="new-password"
+              placeholder="At least 10 characters"
+              aria-invalid={Boolean(errors.password)}
+              className={inputClass}
+              {...register("password")}
+            />
+            <FieldError message={errors.password?.message} />
+          </label>
+        )}
 
         <label className="text-n-600 flex cursor-pointer items-start gap-2.5 text-[13px] leading-[1.55]">
           <input

@@ -143,7 +143,8 @@ export const signupSchema = z.object({
   /**
    * Opening the first workspace without an invite: only with the
    * deployment's SUPER_ADMIN_BOOTSTRAP_TOKEN, and only for an address in
-   * SUPER_ADMIN_EMAILS. Never sent by the sign-up page.
+   * SUPER_ADMIN_EMAILS while none of them has an account. Sent only by the
+   * "Setting up this deployment?" form.
    */
   bootstrapToken: z.string().max(200).optional(),
   business: z.string().trim().min(2, "Business name is required"),
@@ -180,13 +181,58 @@ export type InviteValues = z.infer<typeof inviteSchema>
 
 /** What the invitee fills in on /join/[token]. */
 export const acceptInviteSchema = z.object({
-  password: z.string().min(10, "Use at least 10 characters"),
+  password: z.string().min(10, "Use at least 10 characters").max(1024),
   terms: z
     .boolean()
     .refine((accepted) => accepted, "Accept the terms to continue"),
 })
 
 export type AcceptInviteValues = z.infer<typeof acceptInviteSchema>
+
+/**
+ * Joining with an address that already has an account (one let go by
+ * another workspace): its current password is the proof that the person
+ * holding the link is the person who owns the account. It keeps that
+ * password; nothing new is chosen here.
+ */
+export const adoptInviteSchema = z.object({
+  currentPassword: z
+    .string()
+    .min(1, "Enter the password you already sign in with")
+    .max(1024),
+  terms: z
+    .boolean()
+    .refine((accepted) => accepted, "Accept the terms to continue"),
+})
+
+export type AdoptInviteValues = z.infer<typeof adoptInviteSchema>
+
+/** A new password, set through a reset link or from your profile. */
+export const newPasswordSchema = z
+  .object({
+    password: z.string().min(10, "Use at least 10 characters").max(1024),
+    confirm: z.string().max(1024),
+  })
+  .refine((values) => values.password === values.confirm, {
+    message: "The two don't match",
+    path: ["confirm"],
+  })
+
+export type NewPasswordValues = z.infer<typeof newPasswordSchema>
+
+/** Changing your own password, from the profile page (/api/me/password). */
+export const changePasswordSchema = z
+  .object({
+    currentPassword: z.string().min(1, "Enter your current password").max(1024),
+    newPassword: z.string().min(10, "Use at least 10 characters").max(1024),
+    confirm: z.string().max(1024),
+  })
+  .refine((values) => values.newPassword === values.confirm, {
+    message: "The two don't match",
+    path: ["confirm"],
+  })
+
+export type ChangePasswordValues = z.infer<typeof changePasswordSchema>
 
 /** Organization settings the owner can edit. */
 export const businessSettingsSchema = z.object({
