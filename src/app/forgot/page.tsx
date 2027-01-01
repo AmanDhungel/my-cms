@@ -1,7 +1,10 @@
 import type { Metadata } from "next"
 import Link from "next/link"
+import { connection } from "next/server"
 
+import { ForgotPasswordForm } from "@/components/auth/forgot-password-form"
 import { SiteHeader } from "@/components/landing/site-header"
+import { emailConfigured } from "@/lib/email"
 
 export const metadata: Metadata = {
   title: "Forgot your password · EMS",
@@ -9,11 +12,17 @@ export const metadata: Metadata = {
 }
 
 /**
- * There is no "email me a link" here, because EMS sends no email. A reset
- * works the way joining does: someone who can vouch for you makes a
- * one-time link and hands it over.
+ * With email set up (RESEND_API_KEY, EMAIL_FROM, APP_URL), anyone can have a
+ * one-time reset link sent to their inbox. Without it — or when the inbox is
+ * gone — a link comes from someone who can vouch for you instead.
  */
-export default function ForgotPage() {
+export default async function ForgotPage() {
+  // Read at request time: whether email is on is deployment config.
+  await connection()
+  const byEmail =
+    (emailConfigured() && Boolean(process.env.APP_URL?.trim())) ||
+    process.env.NODE_ENV === "development"
+
   return (
     <>
       <SiteHeader />
@@ -23,11 +32,26 @@ export default function ForgotPage() {
             Forgot your password
           </p>
           <h1 className="font-heading m-0 text-[28px] font-bold tracking-[-0.015em]">
-            Ask for a reset link
+            {byEmail ? "Get a reset link" : "Ask for a reset link"}
           </h1>
-          <p className="text-n-600 m-0 text-[14.5px] leading-relaxed">
-            EMS doesn&rsquo;t send email, so a new password comes through a
-            one-time link, the same way you joined.
+
+          {byEmail ? (
+            <>
+              <p className="text-n-600 m-0 text-[14.5px] leading-relaxed">
+                Enter the email you sign in with and we&rsquo;ll send you a link
+                to choose a new password.
+              </p>
+              <ForgotPasswordForm />
+            </>
+          ) : (
+            <p className="text-n-600 m-0 text-[14.5px] leading-relaxed">
+              A new password comes through a one-time link, the same way you
+              joined.
+            </p>
+          )}
+
+          <p className="text-n-700 m-0 mt-2 text-[14px] font-semibold">
+            {byEmail ? "No longer have that inbox?" : "Who to ask"}
           </p>
           <ul className="text-n-700 m-0 flex list-none flex-col gap-3 p-0 text-[14px] leading-relaxed">
             <li className="border-n-200 rounded-[10px] border px-4 py-3">
@@ -48,7 +72,7 @@ export default function ForgotPage() {
           <div className="border-n-200 mt-2 flex flex-wrap gap-2.5 border-t pt-5">
             <Link
               href="/login"
-              className="bg-p-500 rounded-md px-4 py-2.5 text-sm font-semibold text-white hover:brightness-[1.06]"
+              className="border-n-300 text-n-700 hover:bg-n-100 rounded-md border bg-white px-4 py-2.5 text-sm font-semibold"
             >
               Back to log in
             </Link>

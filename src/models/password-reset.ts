@@ -8,9 +8,11 @@ export const PASSWORD_RESET_TTL_MS = 24 * 60 * 60 * 1000
 /**
  * A one-time link that sets a new password for one account.
  *
- * EMS sends no email, so nobody can ask the system itself for one: an owner
- * makes it for a member of their workspace, or a super admin for any
- * account, and passes it on the way invite links are passed on.
+ * Three ways one comes about: the person asks for it on /forgot and it is
+ * emailed to them (when email is configured — `createdBy` is then the
+ * account itself); an owner makes it for a member of their workspace; or a
+ * super admin makes it for any account. The last two are passed on the way
+ * invite links are.
  */
 const passwordResetSchema = new Schema(
   {

@@ -26,6 +26,10 @@ export const RATE_LIMITS = {
   resetLink: { max: 20, windowSec: 60 * 60 },
   /** Setting a new password through a reset link, per client IP. */
   resetAccept: { max: 10, windowSec: 60 * 60 },
+  /** "Forgot password?" requests, per client IP. */
+  forgotIp: { max: 10, windowSec: 60 * 60 },
+  /** "Forgot password?" emails, per address — nobody's inbox gets flooded. */
+  forgotEmail: { max: 3, windowSec: 60 * 60 },
   /** Picture uploads, per user. */
   uploads: { max: 60, windowSec: 10 * 60 },
   /** Picture deletes, per user (the route is outside the proxy's limits). */
