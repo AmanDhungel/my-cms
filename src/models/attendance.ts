@@ -98,7 +98,11 @@ const attendanceSchema = new Schema(
   { timestamps: true }
 )
 
-attendanceSchema.index({ user: 1, day: 1 }, { unique: true })
+// One row per person per day *per workspace*: someone who moves between
+// workspaces keeps each one's history apart. This replaced a unique
+// { user, day } — scripts/migrate-attendance-keys.mjs drops that one, and the
+// code works with or without it still in place.
+attendanceSchema.index({ business: 1, user: 1, day: 1 }, { unique: true })
 attendanceSchema.index({ business: 1, day: -1 })
 
 export type AttendanceDocument = InferSchemaType<typeof attendanceSchema>

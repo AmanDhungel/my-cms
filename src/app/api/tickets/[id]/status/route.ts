@@ -6,7 +6,6 @@ import { markDeparture } from "@/lib/attendance"
 import { notifySupervisors, notifyUser } from "@/lib/notify"
 import { connectToDatabase } from "@/lib/mongodb"
 import { dayKeyInZone } from "@/lib/time"
-import { shiftOn } from "@/lib/week-server"
 import { loadTicketForViewer } from "@/lib/tickets"
 import { PAST_TICKET_MESSAGE, isPastTicket } from "@/lib/ticket-window"
 import {
@@ -21,7 +20,7 @@ import {
   type TicketStatus,
 } from "@/models/ticket"
 import { deleteUploads, isBusinessKeyIn, keyFromUrl, servedUrl } from "@/lib/s3"
-import { OVERTIME_REASON_MESSAGE, classifyOvertime, shiftToday } from "@/lib/overtime"
+import { OVERTIME_REASON_MESSAGE, departureOvertime, shiftOnDay } from "@/lib/overtime"
 import { User } from "@/models/user"
 
 export const runtime = "nodejs"
@@ -173,6 +172,7 @@ export async function PATCH(
     )
 
     let visitOvertime: { reason?: string; minutes: number } | null = null
+    let closing: { at: Date; day: string } | null = null
     if (CLOSES_THE_VISIT.includes(values.status) && myVisit) {
       const at = new Date()
       const [business, me] = await Promise.all([
@@ -184,49 +184,58 @@ export async function PATCH(
       // overtime rule applies (lib/overtime.ts, the server's clock): past
       // the shift end, or on a rest day, it needs a reason. Asked before
       // anything is written, so a refusal leaves the ticket as it was.
-      const overtime = classifyOvertime(
+      // Judged against the shift the visit belongs to, across midnight too.
+      const overtime = departureOvertime(
+        myVisit.at,
         at,
-        shiftToday(at, me, business, business.timeZone),
+        (day) => shiftOnDay(day, me, business),
         business.timeZone
       )
-      if (overtime.when === "after" || overtime.when === "off") {
+      if (overtime.late) {
         if (!values.overtimeReason) {
           return fail(OVERTIME_REASON_MESSAGE, 422, {
             overtimeReason: [OVERTIME_REASON_MESSAGE],
           })
         }
-        visitOvertime = {
-          reason: values.overtimeReason,
-          minutes:
-            overtime.when === "after"
-              ? overtime.minutes
-              : Math.max(0, Math.round((at.getTime() - myVisit.at.getTime()) / 60_000)),
-        }
+        visitOvertime = { reason: values.overtimeReason, minutes: overtime.minutes }
       }
 
-      ticket.set(
-        "openCheckIns",
-        ticket.openCheckIns.filter((entry) => String(entry.user) !== viewer.id)
-      )
-      ticket.checkedOutAt = at
-
-      const attendance = await markDeparture({
-        businessId: ticket.business,
-        userId: viewer.id,
-        at,
-        source: "derived",
-        shift: shiftOn(dayKeyInZone(at, business.timeZone), me, business),
-        timeZone: business.timeZone,
-      })
-      if (visitOvertime) {
-        attendance.overtime = true
-        attendance.overtimeReason = visitOvertime.reason
-        attendance.overtimeMinutes = Math.max(attendance.overtimeMinutes ?? 0, visitOvertime.minutes)
-        await attendance.save()
-      }
+      // The visit is closed against the day it was opened on.
+      closing = { at, day: dayKeyInZone(myVisit.at, business.timeZone) }
     }
 
+    // The save leaves `openCheckIns` alone: the visit is taken off below with
+    // its own conditional $pull, so a crewmate checking in at this moment
+    // can't be overwritten by a stale copy of the list.
     await ticket.save()
+
+    if (closing) {
+      const closed = await Ticket.findOneAndUpdate(
+        { _id: ticket._id, "openCheckIns.user": viewer.id },
+        { $pull: { openCheckIns: { user: viewer.id } }, $set: { checkedOutAt: closing.at } },
+        { new: true }
+      )
+
+      // Only the request that actually closed the visit records leaving it.
+      if (closed) {
+        ticket.set("openCheckIns", closed.openCheckIns)
+        ticket.set("checkedOutAt", closed.checkedOutAt)
+
+        const attendance = await markDeparture({
+          businessId: ticket.business,
+          userId: viewer.id,
+          at: closing.at,
+          source: "derived",
+          day: closing.day,
+        })
+        if (visitOvertime && attendance) {
+          attendance.overtime = true
+          attendance.overtimeReason = visitOvertime.reason
+          attendance.overtimeMinutes = Math.max(attendance.overtimeMinutes ?? 0, visitOvertime.minutes)
+          await attendance.save()
+        }
+      }
+    }
     // Only now that the ticket no longer points at them.
     if (removedPhotos.length > 0) void deleteUploads(removedPhotos, viewer.businessId)
     await ticket.populate([

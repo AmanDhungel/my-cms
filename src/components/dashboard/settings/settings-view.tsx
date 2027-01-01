@@ -1,46 +1,46 @@
-"use client"
+"use client";
 
-import * as React from "react"
-import Link from "next/link"
-import { useRouter } from "next/navigation"
-import { useMutation } from "@tanstack/react-query"
-import { useForm, useWatch } from "react-hook-form"
-import { zodResolver } from "@hookform/resolvers/zod"
-import { toast } from "sonner"
-import { cn } from "cn"
+import * as React from "react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { useMutation } from "@tanstack/react-query";
+import { useForm, useWatch } from "react-hook-form";
+import { zodResolver } from "@hookform/resolvers/zod";
+import { toast } from "sonner";
+import { cn } from "cn";
 
-import { FieldError, FieldLabel, inputClass } from "@/components/auth/field"
+import { FieldError, FieldLabel, inputClass } from "@/components/auth/field";
 import {
   OfficePicker,
   type OfficeValue,
-} from "@/components/dashboard/office-picker"
-import { ImagePicker } from "@/components/dashboard/image-picker"
-import { initialsOf } from "@/components/dashboard/viewer"
-import { WeekEditor } from "@/components/dashboard/week-editor"
+} from "@/components/dashboard/office-picker";
+import { ImagePicker } from "@/components/dashboard/image-picker";
+import { initialsOf } from "@/components/dashboard/viewer";
+import { WeekEditor } from "@/components/dashboard/week-editor";
 import {
   DashboardMain,
   PageHeading,
   Panel,
   primaryButtonClass,
   secondaryButtonClass,
-} from "@/components/dashboard/ui"
-import { ApiRequestError, apiFetch } from "@/lib/api-client"
-import { TIME_ZONES } from "@/lib/time"
+} from "@/components/dashboard/ui";
+import { ApiRequestError, apiFetch } from "@/lib/api-client";
+import { TIME_ZONES } from "@/lib/time";
 import {
   clearImage,
   commitImage,
   emptyImage,
   imageSrc,
   type ImageDraft,
-} from "@/lib/upload-client"
-import { useRevokeOnUnmount, useUnsavedGuard } from "@/lib/use-unsaved-guard"
+} from "@/lib/upload-client";
+import { useRevokeOnUnmount, useUnsavedGuard } from "@/lib/use-unsaved-guard";
 import {
   CREW_SIZES,
   businessSettingsSchema,
   type BusinessSettingsValues,
-} from "@/lib/validations/auth"
-import type { BusinessDTO } from "@/models/business"
-import type { UserDTO } from "@/models/user"
+} from "@/lib/validations/auth";
+import type { BusinessDTO } from "@/models/business";
+import type { UserDTO } from "@/models/user";
 
 export function SettingsView({
   business,
@@ -50,16 +50,16 @@ export function SettingsView({
   uploads = true,
   sections,
 }: {
-  business: BusinessDTO
-  me: UserDTO
-  canEdit: boolean
-  stats: { members: number; pendingInvites: number }
+  business: BusinessDTO;
+  me: UserDTO;
+  canEdit: boolean;
+  stats: { members: number; pendingInvites: number };
   /** Whether file storage is configured; the logo picker says so when not. */
-  uploads?: boolean
+  uploads?: boolean;
   /** The Sections panel, for the owner or a super admin (dashboard/modules). */
-  sections?: React.ReactNode
+  sections?: React.ReactNode;
 }) {
-  const router = useRouter()
+  const router = useRouter();
   const {
     register,
     handleSubmit,
@@ -87,7 +87,7 @@ export function SettingsView({
           }
         : null,
     },
-  })
+  });
 
   /*
    * The logo is held apart from the form, as a draft: picking one previews it
@@ -95,26 +95,27 @@ export function SettingsView({
    * saved, and the old one is only deleted once the save has landed — so a
    * Discard, a reload or a refused save never costs the logo already there.
    */
-  const [savedLogo, setSavedLogo] = React.useState(business.logo?.url ?? null)
+  const [savedLogo, setSavedLogo] = React.useState(business.logo?.url ?? null);
   const [logo, setLogo] = React.useState<ImageDraft>(() =>
-    emptyImage(business.logo?.url ?? null)
-  )
-  const [uploading, setUploading] = React.useState(false)
-  const savingRef = React.useRef(false)
-  const logoChanged = Boolean(logo.file) || logo.url !== savedLogo
-  const dirty = isDirty || logoChanged
+    emptyImage(business.logo?.url ?? null),
+  );
+  const [uploading, setUploading] = React.useState(false);
+  const savingRef = React.useRef(false);
+  const logoChanged = Boolean(logo.file) || logo.url !== savedLogo;
+  const dirty = isDirty || logoChanged;
 
-  useUnsavedGuard(dirty)
-  useRevokeOnUnmount(() => [logo.preview])
+  // Only someone with Save and Discard can have work to lose.
+  useUnsavedGuard(canEdit && dirty);
+  useRevokeOnUnmount(() => [logo.preview]);
 
   function discard() {
-    clearImage(logo)
-    setLogo(emptyImage(savedLogo))
-    reset()
+    clearImage(logo);
+    setLogo(emptyImage(savedLogo));
+    reset();
   }
 
-  const office = useWatch({ control, name: "office" })
-  const week = useWatch({ control, name: "week" })
+  const office = useWatch({ control, name: "office" });
+  const week = useWatch({ control, name: "week" });
 
   const mutation = useMutation({
     mutationFn: (values: BusinessSettingsValues) =>
@@ -139,28 +140,30 @@ export function SettingsView({
               awayRadiusM: saved.office.awayRadiusM,
             }
           : null,
-      })
-      setSavedLogo(saved.logo?.url ?? null)
+      });
+      setSavedLogo(saved.logo?.url ?? null);
       setLogo((draft) => {
-        clearImage(draft)
-        return emptyImage(saved.logo?.url ?? null)
-      })
-      toast.success("Workspace updated")
-      router.refresh()
+        clearImage(draft);
+        return emptyImage(saved.logo?.url ?? null);
+      });
+      toast.success("Workspace updated");
+      router.refresh();
     },
     onError: (error) => {
       if (error instanceof ApiRequestError) {
-        for (const [path, messages] of Object.entries(error.fieldErrors ?? {})) {
+        for (const [path, messages] of Object.entries(
+          error.fieldErrors ?? {},
+        )) {
           setError(path as keyof BusinessSettingsValues, {
             message: messages[0],
-          })
+          });
         }
-        toast.error(error.message)
-        return
+        toast.error(error.message);
+        return;
       }
-      toast.error("Could not reach the server")
+      toast.error("Could not reach the server");
     },
-  })
+  });
 
   /**
    * Save, in the only order that can't lose a picture: upload the new logo,
@@ -172,45 +175,45 @@ export function SettingsView({
     // The ref, not just the disabled button: two clicks inside one render
     // both see the old `isPending`, and two saves in flight would race each
     // other over which logo to keep.
-    if (savingRef.current || mutation.isPending || uploading) return
-    savingRef.current = true
+    if (savingRef.current || mutation.isPending || uploading) return;
+    savingRef.current = true;
 
-    let uploaded: string | null = null
-    let url: string | null = logo.url
+    let uploaded: string | null = null;
+    let url: string | null = logo.url;
     if (logoChanged && logo.file) {
-      setUploading(true)
+      setUploading(true);
       try {
-        url = await commitImage(logo, "logo")
-        uploaded = url
+        url = await commitImage(logo, "logo");
+        uploaded = url;
       } catch (error) {
         toast.error(
-          error instanceof Error ? error.message : "The logo didn't upload"
-        )
-        savingRef.current = false
-        return
+          error instanceof Error ? error.message : "The logo didn't upload",
+        );
+        savingRef.current = false;
+        return;
       } finally {
-        setUploading(false)
+        setUploading(false);
       }
     }
 
     const body: BusinessSettingsValues = logoChanged
       ? { ...values, logo: url ? { url } : null }
-      : values
+      : values;
 
     mutation.mutate(body, {
       onSettled: () => {
-        savingRef.current = false
+        savingRef.current = false;
       },
       onError: () => {
-        if (!uploaded) return
+        if (!uploaded) return;
         // Only the object this save created; the saved logo is untouched.
         void fetch("/api/uploads", {
           method: "DELETE",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ urls: [uploaded] }),
-        })
+        });
       },
-    })
+    });
   }
 
   return (
@@ -224,22 +227,20 @@ export function SettingsView({
             canEdit ? (
               <>
                 {/* Its own page, so it sits outside the save/discard pair. */}
-                <Link href="/dashboard/site" className={secondaryButtonClass}>
+                {/* <Link href="/dashboard/site" className={secondaryButtonClass}>
                   Build your site
-                </Link>
+                </Link> */}
                 <button
                   type="button"
                   onClick={discard}
                   disabled={!dirty || mutation.isPending || uploading}
-                  className={secondaryButtonClass}
-                >
+                  className={secondaryButtonClass}>
                   Discard
                 </button>
                 <button
                   type="submit"
                   disabled={!dirty || mutation.isPending || uploading}
-                  className={primaryButtonClass}
-                >
+                  className={primaryButtonClass}>
                   {uploading
                     ? "Uploading logo…"
                     : mutation.isPending
@@ -274,15 +275,13 @@ export function SettingsView({
               ) : (
                 <span
                   aria-hidden
-                  className="font-heading bg-p-100 text-p-700 flex size-[52px] items-center justify-center rounded-xl text-[17px] font-semibold"
-                >
+                  className="font-heading bg-p-100 text-p-700 flex size-[52px] items-center justify-center rounded-xl text-[17px] font-semibold">
                   {initialsOf(business.name)}
                 </span>
               )}
               <span
                 data-settings-business-name
-                className="text-n-400 font-mono text-[11px] tracking-[0.05em] uppercase"
-              >
+                className="text-n-400 font-mono text-[11px] tracking-[0.05em] uppercase">
                 {business.name}
               </span>
             </div>
@@ -318,10 +317,9 @@ export function SettingsView({
                   className={cn(
                     inputClass,
                     "cursor-pointer",
-                    !canEdit && "bg-n-100 text-n-600"
+                    !canEdit && "bg-n-100 text-n-600",
                   )}
-                  {...register("crewSize")}
-                >
+                  {...register("crewSize")}>
                   {CREW_SIZES.map((size) => (
                     <option key={size} value={size}>
                       {size}
@@ -339,10 +337,9 @@ export function SettingsView({
                 className={cn(
                   inputClass,
                   "cursor-pointer",
-                  !canEdit && "bg-n-100 text-n-600"
+                  !canEdit && "bg-n-100 text-n-600",
                 )}
-                {...register("timeZone")}
-              >
+                {...register("timeZone")}>
                 {zoneOptions(business.timeZone).map((zone) => (
                   <option key={zone} value={zone}>
                     {zone.replace(/_/g, " ")}
@@ -363,8 +360,8 @@ export function SettingsView({
               The standard week
             </h2>
             <p className="text-n-500 m-0 text-[13px] leading-[1.55]">
-              What a normal week looks like here. Everyone follows it unless
-              you give someone their own on People.
+              What a normal week looks like here. Everyone follows it unless you
+              give someone their own on People.
             </p>
           </div>
 
@@ -372,6 +369,7 @@ export function SettingsView({
             <WeekEditor
               value={week ?? null}
               onChange={(next) => setValue("week", next, { shouldDirty: true })}
+              disabled={!canEdit}
             />
             <span className="text-n-400 text-[12px] leading-relaxed">
               A rest day is never counted as an absence, and lateness on a
@@ -397,6 +395,7 @@ export function SettingsView({
               onChange={(next) =>
                 setValue("office", next, { shouldDirty: true })
               }
+              disabled={!canEdit}
             />
             <FieldError message={errors.office?.awayRadiusM?.message} />
           </div>
@@ -408,8 +407,8 @@ export function SettingsView({
               Billing
             </h2>
             <p className="text-n-500 m-0 text-[13px] leading-[1.55]">
-              Used on the bills you raise from Sales. A tax invoice has to
-              carry your PAN.
+              Used on the bills you raise from Sales. A tax invoice has to carry
+              your PAN.
             </p>
           </div>
 
@@ -502,7 +501,7 @@ export function SettingsView({
 
       {sections}
     </DashboardMain>
-  )
+  );
 }
 
 function Row({
@@ -510,28 +509,26 @@ function Row({
   value,
   hint,
 }: {
-  label: string
-  value: string
-  hint?: string
+  label: string;
+  value: string;
+  hint?: string;
 }) {
   return (
     <div className="border-n-200 flex flex-wrap items-center justify-between gap-3 rounded-[10px] border bg-white px-[15px] py-3">
       <span className="flex flex-col gap-0.5">
         <span className="text-sm font-semibold">{label}</span>
-        {hint ? (
-          <span className="text-n-500 text-[12.5px]">{hint}</span>
-        ) : null}
+        {hint ? <span className="text-n-500 text-[12.5px]">{hint}</span> : null}
       </span>
       <span className="text-n-700 font-mono text-[13px] capitalize">
         {value}
       </span>
     </div>
-  )
+  );
 }
 
 /** Keeps a workspace's saved zone selectable even if it isn't in the list. */
 function zoneOptions(current: string) {
   return TIME_ZONES.includes(current as (typeof TIME_ZONES)[number])
     ? [...TIME_ZONES]
-    : [current, ...TIME_ZONES]
+    : [current, ...TIME_ZONES];
 }

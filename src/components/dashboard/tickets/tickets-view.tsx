@@ -44,12 +44,19 @@ export function TicketsView({
   const [scope, setScope] = React.useState<TicketScope>("all");
   const [dialogOpen, setDialogOpen] = React.useState(false);
   const [editing, setEditing] = React.useState<TicketDTO | null>(null);
-  const [viewing, setViewing] = React.useState<TicketDTO | null>(null);
+  // The id only: the dialog reads the ticket from the live list, so what it
+  // shows (and hands to Materials) is never a copy from before a save.
+  const [viewingId, setViewingId] = React.useState<string | null>(null);
 
   const query = useTickets(scope);
   const tickets = query.data?.tickets ?? [];
+  const viewing = viewingId
+    ? (tickets.find((ticket) => ticket.id === viewingId) ?? null)
+    : null;
 
-  const counts = {
+  // The server counts the whole scope; the list itself only carries the
+  // most recent closed tickets.
+  const counts = query.data?.counts ?? {
     open: tickets.filter(
       (t) => t.status === "pending" || t.status === "in_progress",
     ).length,
@@ -57,6 +64,7 @@ export function TicketsView({
     blocked: tickets.filter((t) => t.status === "blocked").length,
     done: tickets.filter((t) => t.status === "done").length,
   };
+  const closedHidden = query.data?.closedHidden ?? 0;
 
   return (
     <DashboardMain className="gap-5">
@@ -171,8 +179,9 @@ export function TicketsView({
           tickets={tickets}
           timeZone={timeZone}
           canMove={canAssign}
+          doneTotal={counts.done}
           onEdit={setEditing}
-          onView={setViewing}
+          onView={(ticket) => setViewingId(ticket.id)}
         />
       ) : (
         <Panel className="overflow-hidden">
@@ -230,7 +239,7 @@ export function TicketsView({
                 <button
                   type="button"
                   aria-label="View details"
-                  onClick={() => setViewing(ticket)}
+                  onClick={() => setViewingId(ticket.id)}
                   className="border-n-300 text-n-700 hover:bg-n-100 flex items-center justify-center rounded-md border bg-white px-2 py-1.5">
                   <EyeIcon className="size-3.5" />
                 </button>
@@ -251,13 +260,21 @@ export function TicketsView({
         </Panel>
       )}
 
+      {closedHidden > 0 && tickets.length > 0 ? (
+        <p className="text-n-500 m-0 text-[12.5px]">
+          Every open ticket is shown. Of the finished and cancelled ones, only
+          the most recent are — {closedHidden} older{" "}
+          {closedHidden === 1 ? "one isn't" : "ones aren't"}.
+        </p>
+      ) : null}
+
       {viewing ? (
         <TicketDetailDialog
           key={viewing.id}
           ticket={viewing}
           timeZone={timeZone}
           open
-          onClose={() => setViewing(null)}
+          onClose={() => setViewingId(null)}
         />
       ) : null}
 

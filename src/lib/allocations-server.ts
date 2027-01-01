@@ -39,6 +39,11 @@ export async function resolveAllocations(
     allocations?: AllocationInput[]
     /** False for a supervisor, who can't see the accounts to pick one. */
     requireAccount: boolean
+    /**
+     * On an edit, the accounts the record already moved through: those may
+     * stay even if closed since (lib/money-refs.ts ownAccount).
+     */
+    keep?: readonly string[]
   }
 ): Promise<ResolvedAllocations> {
   const plan = planAllocations(input)
@@ -49,7 +54,7 @@ export async function resolveAllocations(
   const rows: ResolvedAllocations["rows"] = []
   for (const [index, row] of plan.rows.entries()) {
     try {
-      const account = await ownAccount(businessId, row.accountId)
+      const account = await ownAccount(businessId, row.accountId, input.keep)
       if (account) rows.push({ account, amount: fromPaisa(row.paisa) })
     } catch (error) {
       // Point the message at the field it came from.
@@ -103,6 +108,26 @@ export async function removeAllocations(
     { business: businessId, payment: paymentId },
     { session }
   )
+}
+
+/**
+ * Every account one payment moved through — its allocation rows and, for an
+ * older payment, the single account on it — for `resolveAllocations`' keep.
+ */
+export async function accountsOfPayment(
+  businessId: string,
+  payment: { _id: Types.ObjectId; account?: Types.ObjectId | null } | null,
+  session?: ClientSession
+): Promise<string[]> {
+  if (!payment) return []
+  const rows = await PaymentAllocation.find({ business: businessId, payment: payment._id })
+    .select("account")
+    .session(session ?? null)
+    .lean()
+  return [
+    ...rows.map((row) => String(row.account)),
+    ...(payment.account ? [String(payment.account)] : []),
+  ]
 }
 
 /** Each payment's rows, for the DTOs an edit form starts from. */

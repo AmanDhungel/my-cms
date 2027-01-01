@@ -21,6 +21,7 @@ import {
   InvitesPanel,
   NewInviteDialog,
 } from "@/components/admin/invites-panel"
+import { ResetLinkDialog } from "@/components/auth/reset-link-dialog"
 import { Pagination, paginate } from "@/components/dashboard/pagination"
 import { SignOutButton } from "@/components/dashboard/sign-out-button"
 import { RowsSkeleton, StatGridSkeleton } from "@/components/dashboard/skeletons"
@@ -34,14 +35,16 @@ import {
 import type { AdminBusiness, AdminProject, AdminUser } from "@/lib/admin"
 import {
   reportMutationError,
+  useAdminAudit,
   useAdminOverview,
   useBlockBusiness,
   useBlockUser,
 } from "@/lib/queries"
+import type { AdminAuditDTO } from "@/models/admin-audit"
 
 const PER_PAGE = 10
 
-type Tab = "businesses" | "users" | "projects" | "invites"
+type Tab = "businesses" | "users" | "projects" | "invites" | "audit"
 
 /** What the block dialog is about to do, whichever kind of row it came from. */
 type Target =
@@ -49,8 +52,10 @@ type Target =
   | { kind: "user"; id: string; name: string; blocked: boolean; email: string }
 
 /**
- * The whole system in three lists. Read-only apart from the one thing a
- * super admin can do from here: shut an account or a workspace out.
+ * The whole system in a few lists. Read-only apart from what a super admin
+ * can do from here — shut an account or a workspace out, hand out workspace
+ * invites and password reset links — every one of which lands in the Audit
+ * tab (models/admin-audit.ts).
  */
 export function AdminView({ admin }: { admin: { name: string; email: string } }) {
   const [tab, setTab] = React.useState<Tab>("businesses")
@@ -58,8 +63,11 @@ export function AdminView({ admin }: { admin: { name: string; email: string } })
   const [page, setPage] = React.useState(1)
   const [target, setTarget] = React.useState<Target | null>(null)
   const [newInvite, setNewInvite] = React.useState(false)
+  const [resetting, setResetting] = React.useState<AdminUser | null>(null)
 
   const query = useAdminOverview()
+  // Only fetched once its tab is opened.
+  const audit = useAdminAudit(tab === "audit")
   const businesses = query.data?.businesses ?? []
   const users = query.data?.users ?? []
   const projects = query.data?.projects ?? []
@@ -178,6 +186,7 @@ export function AdminView({ admin }: { admin: { name: string; email: string } })
                 ["users", "Users"],
                 ["projects", "Projects"],
                 ["invites", "Invites"],
+                ["audit", "Audit"],
               ] as const
             ).map(([value, label]) => (
               <button
@@ -239,9 +248,21 @@ export function AdminView({ admin }: { admin: { name: string; email: string } })
             page={page}
             onPage={setPage}
             onBlock={setTarget}
+            onReset={setResetting}
+            adminEmail={admin.email}
           />
         ) : tab === "projects" ? (
           <ProjectTable rows={visibleProjects} page={page} onPage={setPage} />
+        ) : tab === "audit" ? (
+          <AuditTable
+            rows={(audit.data?.entries ?? []).filter((entry) =>
+              match(entry.actorEmail, entry.targetLabel, entry.action)
+            )}
+            loading={audit.isPending}
+            failed={audit.isError}
+            page={page}
+            onPage={setPage}
+          />
         ) : (
           <InvitesPanel
             invites={visibleInvites}
@@ -253,6 +274,16 @@ export function AdminView({ admin }: { admin: { name: string; email: string } })
       </main>
 
       <NewInviteDialog open={newInvite} onClose={() => setNewInvite(false)} />
+
+      {resetting ? (
+        <ResetLinkDialog
+          key={resetting.id}
+          person={resetting}
+          as="admin"
+          open
+          onClose={() => setResetting(null)}
+        />
+      ) : null}
 
       {target ? (
         <BlockDialog
@@ -361,11 +392,16 @@ function UserTable({
   page,
   onPage,
   onBlock,
+  onReset,
+  adminEmail,
 }: {
   rows: AdminUser[]
   page: number
   onPage: (next: number) => void
   onBlock: (target: Target) => void
+  onReset: (user: AdminUser) => void
+  /** Your own account changes its password from its profile instead. */
+  adminEmail: string
 }) {
   const shown = paginate(rows, page, PER_PAGE)
 
@@ -373,7 +409,7 @@ function UserTable({
     <Panel className="overflow-hidden">
       <Head
         columns={["NAME", "EMAIL", "WORKSPACE", "ROLE", "JOINED", ""]}
-        grid="lg:grid-cols-[1.1fr_1.3fr_1fr_110px_120px_110px]"
+        grid="lg:grid-cols-[1.1fr_1.3fr_1fr_110px_120px_190px]"
       />
 
       {shown.rows.map((user) => {
@@ -384,7 +420,7 @@ function UserTable({
         return (
           <Row
             key={user.id}
-            grid="lg:grid-cols-[1.1fr_1.3fr_1fr_110px_120px_110px]"
+            grid="lg:grid-cols-[1.1fr_1.3fr_1fr_110px_120px_190px]"
             dim={Boolean(user.blockedAt) || viaBusiness}
           >
             <span className="flex min-w-0 flex-col gap-0.5">
@@ -422,9 +458,18 @@ function UserTable({
               {formatDate(user.createdAt)}
             </span>
 
-            <div className="lg:justify-self-end">
+            <div className="flex flex-wrap gap-1.5 lg:justify-self-end">
+              {user.email !== adminEmail && !user.blockedAt ? (
+                <button
+                  type="button"
+                  onClick={() => onReset(user)}
+                  className="border-n-300 text-n-700 hover:bg-n-100 rounded-md border bg-white px-2.5 py-1.5 text-[12.5px] font-semibold"
+                >
+                  Reset link
+                </button>
+              ) : null}
               {user.superAdmin ? (
-                <span className="text-n-400 text-[12px]">—</span>
+                <span className="text-n-400 self-center text-[12px]">—</span>
               ) : (
                 <BlockButton
                   blocked={Boolean(user.blockedAt)}
@@ -517,6 +562,84 @@ function ProjectTable({
         to={shown.to}
         total={rows.length}
         noun="projects"
+        onPage={onPage}
+      />
+    </Panel>
+  )
+}
+
+/** What it says in the trail, per action. */
+const AUDIT_LABELS: Record<AdminAuditDTO["action"], string> = {
+  workspace_blocked: "Blocked a workspace",
+  workspace_unblocked: "Unblocked a workspace",
+  user_blocked: "Blocked an account",
+  user_unblocked: "Unblocked an account",
+  workspace_invite_created: "Made a workspace invite",
+  workspace_invite_revoked: "Withdrew a workspace invite",
+  reset_link_created: "Made a password reset link",
+}
+
+function AuditTable({
+  rows,
+  loading,
+  failed,
+  page,
+  onPage,
+}: {
+  rows: AdminAuditDTO[]
+  loading: boolean
+  failed: boolean
+  page: number
+  onPage: (next: number) => void
+}) {
+  if (loading) return <RowsSkeleton rows={5} />
+  if (failed) {
+    return <EmptyState message="Couldn't load the audit trail. Your connection may have dropped." />
+  }
+
+  const shown = paginate(rows, page, PER_PAGE)
+
+  return (
+    <Panel className="overflow-hidden">
+      <Head
+        columns={["WHEN", "WHO", "WHAT", "ON", "CHANGE"]}
+        grid="lg:grid-cols-[150px_1.1fr_1.2fr_1.2fr_150px]"
+      />
+
+      {shown.rows.map((entry) => (
+        <Row key={entry.id} grid="lg:grid-cols-[150px_1.1fr_1.2fr_1.2fr_150px]">
+          <span className="text-n-600 font-mono text-[12px]">
+            {formatDateTime(entry.at)}
+          </span>
+          <span className="truncate text-[12.5px]">{entry.actorEmail}</span>
+          <span className="text-[13px] font-semibold">
+            {AUDIT_LABELS[entry.action] ?? entry.action}
+          </span>
+          <span className="text-n-600 truncate text-[12.5px]">
+            {entry.targetLabel ?? entry.targetId}
+          </span>
+          <span className="text-n-500 font-mono text-[11.5px]">
+            {entry.before || entry.after
+              ? `${entry.before ?? "—"} → ${entry.after ?? "—"}`
+              : (entry.detail ?? "")}
+          </span>
+        </Row>
+      ))}
+
+      {rows.length === 0 ? (
+        <div className="px-6 py-10 text-center">
+          <p className="text-n-500 m-0 text-sm">
+            Nothing recorded yet. Blocks, invites and reset links show up here.
+          </p>
+        </div>
+      ) : null}
+      <Pagination
+        page={shown.page}
+        pageCount={shown.pageCount}
+        from={shown.from}
+        to={shown.to}
+        total={rows.length}
+        noun="entries"
         onPage={onPage}
       />
     </Panel>
@@ -693,6 +816,15 @@ function formatDate(iso: string) {
     day: "2-digit",
     month: "short",
     year: "numeric",
+  })
+}
+
+function formatDateTime(iso: string) {
+  return new Date(iso).toLocaleString("en-GB", {
+    day: "2-digit",
+    month: "short",
+    hour: "2-digit",
+    minute: "2-digit",
   })
 }
 

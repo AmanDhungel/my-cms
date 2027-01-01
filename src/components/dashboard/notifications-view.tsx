@@ -5,6 +5,10 @@ import Link from "next/link"
 import { cn } from "cn"
 
 import { ActivityLog } from "@/components/dashboard/activity-log"
+import {
+  EmployeeScreen,
+  PhoneEmpty,
+} from "@/components/dashboard/employee/screen"
 import { CardsSkeleton } from "@/components/dashboard/skeletons"
 import {
   DashboardMain,
@@ -41,19 +45,66 @@ const DOT: Record<NotificationKind, string> = {
 export function NotificationsView({
   timeZone,
   canSeeLogs,
+  crew = false,
 }: {
   timeZone: string
   /** The audit log is the owner’s view; supervisors get the feed alone. */
   canSeeLogs: boolean
+  /** Drawn as a crew screen, inside the phone frame, for an employee. */
+  crew?: boolean
 }) {
   const [tab, setTab] = React.useState<"feed" | "logs">("feed")
   const [unreadOnly, setUnreadOnly] = React.useState(false)
   const query = useNotifications(unreadOnly)
   const markRead = useMarkRead()
 
-  const entries = query.data?.notifications ?? []
   const unread = query.data?.unread ?? 0
-  const groups = groupByDay(entries, timeZone)
+
+  const markAll = (
+    <button
+      type="button"
+      onClick={() =>
+        markRead.mutate(undefined, {
+          onError: (error) => reportMutationError(error),
+        })
+      }
+      disabled={unread === 0 || markRead.isPending}
+      className={
+        crew
+          ? "border-n-300 text-n-700 hover:bg-n-100 shrink-0 rounded-md border bg-white px-3 py-1.5 text-[12.5px] font-semibold disabled:opacity-50"
+          : secondaryButtonClass
+      }
+    >
+      {markRead.isPending
+        ? "Marking…"
+        : crew
+          ? "Mark all read"
+          : `Mark all read${unread ? ` (${unread})` : ""}`}
+    </button>
+  )
+
+  const feed = (
+    <Feed
+      query={query}
+      unreadOnly={unreadOnly}
+      onUnreadOnly={setUnreadOnly}
+      timeZone={timeZone}
+      crew={crew}
+      onRead={(id) =>
+        markRead.mutate(id, {
+          onError: (error) => reportMutationError(error),
+        })
+      }
+    />
+  )
+
+  if (crew) {
+    return (
+      <EmployeeScreen eyebrow="Updates" title="Notifications" aside={markAll}>
+        {feed}
+      </EmployeeScreen>
+    )
+  }
 
   return (
     <DashboardMain className="max-w-[900px] gap-5">
@@ -65,22 +116,7 @@ export function NotificationsView({
             ? "Check-ins, blocked work and decisions, as they happen."
             : "Everything that changed in the workspace, and who changed it."
         }
-        actions={
-          tab === "logs" ? null : (
-          <button
-            type="button"
-            onClick={() =>
-              markRead.mutate(undefined, {
-                onError: (error) => reportMutationError(error),
-              })
-            }
-            disabled={unread === 0 || markRead.isPending}
-            className={secondaryButtonClass}
-          >
-            {markRead.isPending ? "Marking…" : `Mark all read${unread ? ` (${unread})` : ""}`}
-          </button>
-          )
-        }
+        actions={tab === "logs" ? null : markAll}
       />
 
       {canSeeLogs ? (
@@ -107,9 +143,39 @@ export function NotificationsView({
         </div>
       ) : null}
 
-      {tab === "logs" ? <ActivityLog timeZone={timeZone} /> : (
-        <>
+      {tab === "logs" ? <ActivityLog timeZone={timeZone} /> : feed}
+    </DashboardMain>
+  )
+}
 
+/** The filter chips and the day-grouped list; the same for every role. */
+function Feed({
+  query,
+  unreadOnly,
+  onUnreadOnly,
+  timeZone,
+  crew,
+  onRead,
+}: {
+  query: ReturnType<typeof useNotifications>
+  unreadOnly: boolean
+  onUnreadOnly: (next: boolean) => void
+  timeZone: string
+  crew: boolean
+  onRead: (id: string) => void
+}) {
+  const entries = query.data?.notifications ?? []
+  const unread = query.data?.unread ?? 0
+  const groups = groupByDay(entries, timeZone)
+
+  const emptyMessage = unreadOnly
+    ? "Nothing unread."
+    : crew
+      ? "Nothing yet. Work assigned to you and answers to your requests land here."
+      : "Nothing yet. Check-ins, blocked tickets and decisions all land here."
+
+  return (
+    <>
       <div className="flex flex-wrap gap-2">
         {[
           { value: false, label: "Everything" },
@@ -118,7 +184,7 @@ export function NotificationsView({
           <button
             key={String(chip.value)}
             type="button"
-            onClick={() => setUnreadOnly(chip.value)}
+            onClick={() => onUnreadOnly(chip.value)}
             aria-pressed={unreadOnly === chip.value}
             className={cn(
               "rounded-full border px-3 py-1.5 text-[12.5px] transition-colors",
@@ -148,13 +214,11 @@ export function NotificationsView({
           }
         />
       ) : entries.length === 0 ? (
-        <EmptyState
-          message={
-            unreadOnly
-              ? "Nothing unread."
-              : "Nothing yet. Check-ins, blocked tickets and decisions all land here."
-          }
-        />
+        crew ? (
+          <PhoneEmpty message={emptyMessage} />
+        ) : (
+          <EmptyState message={emptyMessage} />
+        )
       ) : (
         groups.map(([label, rows]) => (
           <div key={label} className="flex flex-col gap-2.5">
@@ -167,20 +231,14 @@ export function NotificationsView({
                   key={entry.id}
                   entry={entry}
                   timeZone={timeZone}
-                  onRead={() =>
-                    markRead.mutate(entry.id, {
-                      onError: (error) => reportMutationError(error),
-                    })
-                  }
+                  onRead={() => onRead(entry.id)}
                 />
               ))}
             </Panel>
           </div>
         ))
       )}
-        </>
-      )}
-    </DashboardMain>
+    </>
   )
 }
 

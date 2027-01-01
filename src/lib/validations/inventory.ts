@@ -32,6 +32,13 @@ export const itemSchema = z.object({
     .number<number>()
     .min(0, "Stock can't be negative")
     .max(1_000_000, "That is more than this list can hold"),
+  /**
+   * On an edit: the stock the form was opened with. The save applies the
+   * difference between it and `stock`, so a sale or purchase recorded while
+   * the form sat open isn't undone by writing an old count back. Absent from
+   * older clients, which are measured against the count as saved now.
+   */
+  stockWas: z.coerce.number<number>().min(0).max(1_000_000).optional(),
   lowStockAt: z.coerce
     .number<number>()
     .min(0, "A threshold can't be negative")

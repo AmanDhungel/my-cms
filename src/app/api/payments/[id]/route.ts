@@ -5,6 +5,7 @@ import { HttpError, handleApiError, ok, readJson } from "@/lib/api-response"
 import { requireRole, requireUser } from "@/lib/auth/guards"
 import { assertCanDeleteRecord } from "@/lib/auth/permissions"
 import {
+  accountsOfPayment,
   removeAllocations,
   resolveAllocations,
   writeAllocations,
@@ -20,6 +21,9 @@ import { getWorkspace } from "@/lib/workspace"
 import { Payment, toPaymentDTO } from "@/models/payment"
 
 export const runtime = "nodejs"
+
+const EXPENSE_ROW =
+  "This is the cash side of an expense. Edit or delete it from Expenses so the two stay in step."
 
 /**
  * Correct a payment. Owner only, like recording one.
@@ -41,14 +45,10 @@ export async function PATCH(
     await connectToDatabase()
 
     const business = await getWorkspace(viewer)
-    const payment = await Payment.findOne({ _id: id, business: viewer.businessId })
-    if (!payment) throw new HttpError(404, "That payment doesn't exist")
-    if (payment.expense) {
-      throw new HttpError(
-        409,
-        "This is the cash side of an expense. Edit it from Expenses so the two stay in step."
-      )
-    }
+    // Read for the checks below; the transaction reads it again for itself.
+    const current = await Payment.findOne({ _id: id, business: viewer.businessId })
+    if (!current) throw new HttpError(404, "That payment doesn't exist")
+    if (current.expense) throw new HttpError(409, EXPENSE_ROW)
 
     const { start } = dayRangeInZone(values.paidOn, business.timeZone)
     const partyRef = await ownParty(viewer.businessId, values.partyId)
@@ -58,21 +58,63 @@ export async function PATCH(
       accountId: values.accountId,
       allocations: values.allocations,
       requireAccount: true,
+      // An account closed since may stay on it; nothing moves onto one.
+      keep: await accountsOfPayment(viewer.businessId, current),
     })
 
-    const previousBill = payment.bill ? String(payment.bill) : null
+    const amountPaisa = toPaisa(values.amount)
+    const previousBill = current.bill ? String(current.bill) : null
     const nextBill = values.direction === "in" ? (values.billId ?? null) : null
-    if (nextBill && nextBill !== previousBill) {
-      await assertPayableBill(viewer.businessId, nextBill)
+    if (nextBill) {
+      await assertPayableBill(viewer.businessId, nextBill, {
+        amountPaisa,
+        except: current._id,
+        kept: nextBill === previousBill,
+      })
     }
     const nextPurchase = values.direction === "out" ? (values.purchaseId ?? null) : null
     if (nextPurchase) {
-      await assertPayablePurchase(viewer.businessId, nextPurchase, toPaisa(values.amount), payment._id)
+      await assertPayablePurchase(viewer.businessId, nextPurchase, amountPaisa, current._id)
     }
 
     const session = await mongoose.startSession()
+    let saved: Awaited<ReturnType<typeof Payment.findOne>> = null
     try {
       await session.withTransaction(async () => {
+        /*
+         * Read again on every attempt. A retried transaction re-runs this
+         * callback, and a document loaded outside it would still carry the
+         * first attempt's changes — so its save would write nothing while
+         * everything else here ran again.
+         */
+        const payment = await Payment.findOne({
+          _id: id,
+          business: viewer.businessId,
+        }).session(session)
+        if (!payment) throw new HttpError(404, "That payment doesn't exist")
+        if (payment.expense) throw new HttpError(409, EXPENSE_ROW)
+        const before = payment.bill ? String(payment.bill) : null
+
+        // Against what is committed now, touching the bill or purchase so a
+        // concurrent payment against it conflicts instead of overpaying.
+        if (nextBill) {
+          await assertPayableBill(viewer.businessId, nextBill, {
+            amountPaisa,
+            except: payment._id,
+            session,
+            kept: nextBill === before,
+          })
+        }
+        if (nextPurchase) {
+          await assertPayablePurchase(
+            viewer.businessId,
+            nextPurchase,
+            amountPaisa,
+            payment._id,
+            session
+          )
+        }
+
         payment.direction = values.direction
         payment.party = values.party
         payment.partyRef = partyRef
@@ -97,14 +139,17 @@ export async function PATCH(
           allocation.rows
         )
 
-        for (const bill of new Set([previousBill, nextBill])) {
+        for (const bill of new Set([before, previousBill, nextBill])) {
           if (bill) await syncBillPayment(bill, session)
         }
+        saved = payment
       })
     } finally {
       await session.endSession()
     }
 
+    const payment = saved as Awaited<ReturnType<typeof Payment.findOne>>
+    if (!payment) throw new HttpError(404, "That payment doesn't exist")
     await payment.populate("bill", "number")
     return ok({
       payment: toPaymentDTO(
@@ -125,7 +170,8 @@ export async function PATCH(
  * Remove a payment that was entered by mistake. If it was one of a bill's
  * instalments the bill is re-totalled, so what is owed stays true rather
  * than reading settled on money that is no longer there. Its account rows go
- * with it, which puts the money back on those accounts.
+ * with it, which puts the money back on those accounts. The cash row of an
+ * expense is refused: it goes with the expense, from Expenses.
  */
 export async function DELETE(
   _request: Request,
@@ -144,6 +190,14 @@ export async function DELETE(
 
     try {
       await session.withTransaction(async () => {
+        deleted = null
+        // An expense's own cash row goes only with the expense (or an edit
+        // to it): deleted here, the expense would read as owed again.
+        const found = await Payment.findOne({ _id: id, business: viewer.businessId })
+          .select("expense")
+          .session(session)
+        if (!found) return
+        if (found.expense) throw new HttpError(409, EXPENSE_ROW)
         deleted = await Payment.findOneAndDelete(
           { _id: id, business: viewer.businessId },
           { session }

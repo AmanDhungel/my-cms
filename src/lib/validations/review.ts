@@ -26,6 +26,9 @@ export const inviteReviewSchema = z.object({
 
 export type InviteReviewValues = z.infer<typeof inviteReviewSchema>
 
+/** Who the client says they are is cut to this length rather than refused. */
+export const CLIENT_NAME_MAX = 80
+
 /**
  * What the client sends back.
  *
@@ -37,10 +40,11 @@ export const clientReviewSchema = z
   .object({
     clientName: z
       .string()
-      .trim()
-      .max(140)
+      .max(1000)
       .nullish()
-      .transform((value) => value || undefined),
+      // Clamped, not refused: an over-long name is no reason to lose the
+      // remark that came with it.
+      .transform((value) => value?.trim().slice(0, CLIENT_NAME_MAX).trim() || undefined),
     remark: z
       .string()
       .trim()

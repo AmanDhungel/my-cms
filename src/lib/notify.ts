@@ -1,5 +1,6 @@
 import type { Types } from "mongoose"
 
+import { clip, clipOptional } from "@/lib/clip"
 import { Notification } from "@/models/notification"
 import type { NotificationKind } from "@/lib/work-constants"
 import { User } from "@/models/user"
@@ -48,14 +49,19 @@ export async function notifySupervisors(event: Event) {
   }
 }
 
+/**
+ * Cut to the model's limits here, once: titles are built from ticket titles
+ * and bodies from whatever was typed, and one over-long row would otherwise
+ * fail the whole insertMany — and be swallowed above.
+ */
 function row(userId: Id, event: Event) {
   return {
     business: event.businessId,
     user: userId,
     kind: event.kind,
-    title: event.title,
-    body: event.body,
-    href: event.href,
+    title: clip(event.title, 160),
+    body: clipOptional(event.body, 500),
+    href: clipOptional(event.href, 200),
     actor: event.actor,
     ticket: event.ticket,
   }

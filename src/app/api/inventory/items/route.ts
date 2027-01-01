@@ -1,5 +1,7 @@
+import { logActivity } from "@/lib/activity"
 import { handleApiError, HttpError, ok, readJson } from "@/lib/api-response"
 import { requireRole } from "@/lib/auth/guards"
+import { quantity } from "@/lib/billing"
 import { assertItemIsNew, itemImagesFrom } from "@/lib/inventory"
 import { connectToDatabase } from "@/lib/mongodb"
 import { uploadsConfigured } from "@/lib/s3"
@@ -66,6 +68,18 @@ export async function POST(request: Request) {
       location: values.location,
       images,
       createdBy: viewer.id,
+    })
+
+    void logActivity({
+      businessId: viewer.businessId,
+      action: "item_created",
+      actorId: viewer.id,
+      actorName: viewer.name,
+      subject: item.name,
+      detail: `${category.name} · ${quantity(item.stock)} ${item.unit} in stock`,
+      targetKind: "item",
+      targetId: item._id,
+      href: "/dashboard/inventory",
     })
 
     await item.populate("category", "name")

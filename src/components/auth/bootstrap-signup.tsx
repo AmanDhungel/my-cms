@@ -7,8 +7,9 @@ import { SignupForm } from "@/components/auth/signup-form"
 /**
  * The way out of the chicken-and-egg: invites come from a super admin, and a
  * super admin needs an account. The address in SUPER_ADMIN_EMAILS can open
- * the first workspace without a link — the server checks that, not this
- * button, so revealing the form gives nobody anything.
+ * the first workspace without a link, with the deployment's
+ * SUPER_ADMIN_BOOTSTRAP_TOKEN — the server checks both, and refuses once an
+ * administrator account exists, so revealing the form gives nobody anything.
  */
 export function BootstrapSignup() {
   const [open, setOpen] = React.useState(false)
@@ -17,6 +18,7 @@ export function BootstrapSignup() {
     return (
       <SignupForm
         token=""
+        bootstrap
         invite={{
           id: "",
           email: null,

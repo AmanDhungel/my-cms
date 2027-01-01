@@ -4,6 +4,7 @@ import { handleApiError, HttpError, ok, readJson } from "@/lib/api-response"
 import { requireRole } from "@/lib/auth/guards"
 import { connectToDatabase } from "@/lib/mongodb"
 import { logActivity } from "@/lib/activity"
+import { isDuplicateKey } from "@/lib/attendance"
 import { notifyUser } from "@/lib/notify"
 import { requestDecisionSchema } from "@/lib/validations/work"
 import { Attendance } from "@/models/attendance"
@@ -101,24 +102,44 @@ async function markLeaveDays(request: HydratedDocument<RequestDocument>) {
 
   if (days.length === 0) return
 
-  await Attendance.bulkWrite(
-    days.map((day) => ({
-      updateOne: {
-        filter: { user: request.user, day },
-        update: {
-          $set: { status: "leave" },
-          $setOnInsert: {
-            business: request.business,
-            user: request.user,
-            day,
-            shift: employee?.shift ?? null,
-            lateByMin: 0,
+  try {
+    await Attendance.bulkWrite(
+      days.map((day) => ({
+        updateOne: {
+          // This workspace's rows only: a day the person spent in another
+          // workspace is not this owner's to mark as leave.
+          filter: { business: request.business, user: request.user, day },
+          update: {
+            $set: { status: "leave" },
+            $setOnInsert: {
+              business: request.business,
+              user: request.user,
+              day,
+              shift: employee?.shift ?? null,
+              lateByMin: 0,
+            },
           },
+          upsert: true,
         },
-        upsert: true,
-      },
-    })),
-    { ordered: false }
+      })),
+      { ordered: false }
+    )
+  } catch (error) {
+    // Until scripts/migrate-attendance-keys.mjs drops the old (user, day)
+    // index, a day filed under their previous workspace refuses the insert.
+    // Unordered, every other day was still written; only those are skipped.
+    if (!onlyDuplicateKeys(error)) throw error
+  }
+}
+
+/** True when every write that failed failed only on a duplicate key. */
+function onlyDuplicateKeys(error: unknown) {
+  const writeErrors = (error as { writeErrors?: unknown } | null)?.writeErrors
+  if (writeErrors === undefined) return isDuplicateKey(error)
+  const list = Array.isArray(writeErrors) ? writeErrors : [writeErrors]
+  return (
+    list.length > 0 &&
+    list.every((one) => (one as { code?: unknown })?.code === 11000)
   )
 }
 

@@ -241,6 +241,13 @@ function CloseButton({ account }: { account: AccountDTO }) {
       aria-label={`Close ${account.name}`}
       onClick={() => {
         if (mutation.isPending) return
+        // One stray tap shouldn't take an account out of every picker. The
+        // server closes one with history and deletes one without.
+        const question =
+          account.movements > 0
+            ? `Close ${account.name}? Its history and balance are kept, but it can't be picked for new payments.`
+            : `Remove ${account.name}? Nothing has moved through it, so it will be deleted.`
+        if (!window.confirm(question)) return
         mutation.mutate(undefined, {
           onSuccess: ({ archived }) =>
             toast.success(

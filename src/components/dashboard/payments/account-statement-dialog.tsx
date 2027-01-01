@@ -49,7 +49,20 @@ export function AccountStatementDialog({
           </DialogDescription>
         </DialogHeader>
 
-        {query.isPending || !data ? (
+        {query.isError ? (
+          <div className="flex flex-col items-center gap-3 px-3 py-6 text-center">
+            <p className="text-n-600 m-0 text-[13.5px]">
+              Couldn&apos;t load this statement. Your connection may have dropped.
+            </p>
+            <button
+              type="button"
+              onClick={() => void query.refetch()}
+              className="border-n-300 text-n-700 hover:bg-n-100 rounded-md border bg-white px-3 py-2 text-[13px] font-semibold"
+            >
+              Try again
+            </button>
+          </div>
+        ) : query.isPending || !data ? (
           <RowsSkeleton rows={4} />
         ) : (
           <div className="border-n-200 overflow-hidden rounded-[10px] border bg-white">
@@ -61,6 +74,18 @@ export function AccountStatementDialog({
               ))}
             </div>
             <Line label="Opening balance" on={data.account.openedOn ?? ""} balance={data.opening} />
+            {/* A long history sends its newest rows; what came before them
+                is carried forward as one line, so the balances still add up. */}
+            {data.truncated && data.rows.length > 0 ? (
+              <Line
+                label={`${(data.count ?? data.rows.length) - data.rows.length} earlier movements, carried forward`}
+                on=""
+                balance={
+                  data.rows[0].running -
+                  (data.rows[0].direction === "in" ? data.rows[0].amount : -data.rows[0].amount)
+                }
+              />
+            ) : null}
             {data.rows.length === 0 ? (
               <p className="text-n-500 m-0 px-3 py-5 text-center text-[13px]">Nothing has moved through it yet.</p>
             ) : (

@@ -1,14 +1,36 @@
 import type { Metadata } from "next"
+import { headers } from "next/headers"
 
 import { LoginForm } from "@/components/auth/login-form"
 import { SiteHeader } from "@/components/landing/site-header"
+import { returnPath } from "@/lib/security/safe-url"
 
 export const metadata: Metadata = {
   title: "Log in · EMS",
   description: "Sign in to your EMS field operations workspace.",
 }
 
-export default function LoginPage() {
+/** Why someone was sent here, by `?notice=`. Anything else says nothing. */
+const NOTICES: Record<string, string> = {
+  "password-changed":
+    "Your password was changed, which signed you out everywhere. Log in with the new one.",
+}
+
+export default async function LoginPage({
+  searchParams,
+}: {
+  searchParams: Promise<Record<string, string | string[] | undefined>>
+}) {
+  const { callbackUrl, notice } = await searchParams
+  const incoming = await headers()
+  // Where they were going before the sign-in gate turned them away — only
+  // ever a path on this site (lib/security/safe-url.ts).
+  const next = returnPath(
+    typeof callbackUrl === "string" ? callbackUrl : undefined,
+    incoming.get("x-forwarded-host") ?? incoming.get("host")
+  )
+  const message = typeof notice === "string" ? NOTICES[notice] : undefined
+
   return (
     <>
       <SiteHeader />
@@ -46,7 +68,7 @@ export default function LoginPage() {
         </div>
 
         <div className="bg-n-50 flex items-center justify-center px-6 py-14 sm:px-10">
-          <LoginForm />
+          <LoginForm callbackUrl={next} notice={message} />
         </div>
       </main>
     </>

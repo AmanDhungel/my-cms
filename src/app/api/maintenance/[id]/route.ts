@@ -11,6 +11,7 @@ import { deleteUploads, foreignPictures, reconcileUploads } from "@/lib/s3"
 import { dayRangeInZone } from "@/lib/time"
 import { maintenanceSchema } from "@/lib/validations/maintenance"
 import { getWorkspace } from "@/lib/workspace"
+import { assertActiveMember } from "@/lib/tickets"
 import { prettyState } from "@/lib/activity-labels"
 import { MaintenanceItem, toMaintenanceDTO } from "@/models/maintenance"
 
@@ -62,6 +63,11 @@ export async function PATCH(
     row.dueAt = values.dueAt ? day(values.dueAt) : undefined
     row.returnedAt = values.returnedAt ? day(values.returnedAt) : undefined
     row.cost = values.cost
+    // Checked only when it changes, so a bench record whose repairer has
+    // since left can still be edited without being re-assigned first.
+    if (values.assigneeId && values.assigneeId !== String(row.assignee ?? "")) {
+      await assertActiveMember(values.assigneeId, viewer.businessId)
+    }
     row.assignee = values.assigneeId as never
     // Dropping or replacing a saved photo is deleting it: each must be the
     // viewer's to delete (lib/auth/permissions.ts), or nothing is saved.

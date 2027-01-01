@@ -53,6 +53,8 @@ export default async function BillPage({
       }))}
       business={{ name: business.name, pan: business.pan ?? null }}
       issuedBy={issuer?.name ?? null}
+      // Dates render in the workspace's zone on server and client alike.
+      timeZone={business.timeZone}
     />
   )
 }

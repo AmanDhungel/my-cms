@@ -292,6 +292,8 @@ export const ACTIVITY_ACTIONS = [
   "quote_shared",
   "quote_reviewed",
   "quote_revoked",
+  "item_created",
+  "item_updated",
   // Security audit trail (additive). Never carries a password, token or key.
   "login_succeeded",
   "login_failed",
@@ -318,6 +320,7 @@ export const ACTIVITY_TARGETS = [
   "quote",
   "account",
   "image",
+  "item",
 ] as const
 export type ActivityTarget = (typeof ACTIVITY_TARGETS)[number]
 

@@ -8,7 +8,7 @@ import { fromPaisa } from "@/lib/allocations"
 import { AGING_BUCKETS, AGING_LABELS, agingOf, openItems, type AgingBucket } from "@/lib/khata"
 import { khataBalances } from "@/lib/ledger"
 import type { ReportChartData, ReportPayload } from "@/lib/reports"
-import { dayKeyInZone } from "@/lib/time"
+import { addDaysToKey, dayKeyInZone, dayRangeInZone, rangeBoundInZone } from "@/lib/time"
 import { weekFor } from "@/lib/week-server"
 import { isRestDay } from "@/lib/week"
 import { getWorkspace } from "@/lib/workspace"
@@ -39,8 +39,10 @@ export function scopeFrom(
   return {
     businessId: base.businessId,
     zone: base.zone,
-    from: asDate(params.get("from")),
-    to: asEndOfDay(params.get("to")),
+    // A picked day is that whole day where the business is — not UTC
+    // midnight, and not the server's own end of day.
+    from: rangeBoundInZone(params.get("from"), "start", base.zone),
+    to: rangeBoundInZone(params.get("to"), "end", base.zone),
     employeeId: asId(params.get("employeeId")),
     customerId: asId(params.get("customerId")),
     categoryId: asId(params.get("categoryId")),
@@ -1314,7 +1316,31 @@ function dayBounds(s: Scope) {
   return { from, to }
 }
 
-async function attendanceReport(s: Scope): Promise<ReportPayload> {
+/** With no start date picked, the crew reports cover this many days. */
+const DEFAULT_WINDOW_DAYS = 90
+
+/**
+ * The window a crew report reads. These two read a row per person per day
+ * (or per visit), so "no dates" can't mean "since the workspace began": it
+ * means the last DEFAULT_WINDOW_DAYS days, and the report says so.
+ */
+function crewWindow(s: Scope): Scope & { defaulted: boolean } {
+  if (s.from) return { ...s, defaulted: false }
+  const today = dayKeyInZone(new Date(), s.zone)
+  const end = s.to ? dayKeyInZone(s.to, s.zone) : today
+  const start = addDaysToKey(end, -(DEFAULT_WINDOW_DAYS - 1))
+  return {
+    ...s,
+    from: dayRangeInZone(start, s.zone).start,
+    to: s.to ?? new Date(dayRangeInZone(end, s.zone).end.getTime() - 1),
+    defaulted: true,
+  }
+}
+
+const DEFAULT_WINDOW_NOTE = `No dates picked, so this covers the last ${DEFAULT_WINDOW_DAYS} days.`
+
+async function attendanceReport(scope: Scope): Promise<ReportPayload> {
+  const s = crewWindow(scope)
   const crew = await crewFor(s)
   const business = await getWorkspace(s.businessId)
   const { from, to } = dayBounds(s)
@@ -1352,7 +1378,10 @@ async function attendanceReport(s: Scope): Promise<ReportPayload> {
       at.lateMin += row.lateByMin ?? 0
       if (row.inPlace === "away") at.away += 1
       if (row.inAt && row.outAt) {
-        at.hours += (row.outAt.getTime() - row.inAt.getTime()) / 3_600_000
+        // Never negative: days closed before their arrival (an auto-close
+        // at the shift's end after a late start) were written that way
+        // before it was fixed, and count as zero.
+        at.hours += Math.max(0, row.outAt.getTime() - row.inAt.getTime()) / 3_600_000
       }
     }
     buckets.set(key, at)
@@ -1412,7 +1441,12 @@ async function attendanceReport(s: Scope): Promise<ReportPayload> {
       { label: "Hours", value: String(round2(rows.reduce((n, r) => n + r.hours, 0))) },
     ],
     chart: rankChart(rows, "person", "worked", "Days worked", "number", 12),
-    note: "Hours are counted from the shift being opened and closed, so a day nobody closed reads as zero.",
+    note: [
+      s.defaulted ? DEFAULT_WINDOW_NOTE : "",
+      "Hours are counted from the shift being opened and closed, so a day nobody closed reads as zero.",
+    ]
+      .filter(Boolean)
+      .join(" "),
   }
 }
 
@@ -1492,35 +1526,33 @@ async function leaveReport(s: Scope): Promise<ReportPayload> {
   }
 }
 
-async function employeeActivity(s: Scope): Promise<ReportPayload> {
+async function employeeActivity(scope: Scope): Promise<ReportPayload> {
+  const s = crewWindow(scope)
   const crew = await crewFor(s)
   const ids = crew.map((one) => one._id)
 
-  const window: Record<string, unknown> = {}
-  if (s.from || s.to) {
-    window.$gte = s.from ?? new Date(0)
-    if (s.to) window.$lte = s.to
-  }
-  const hasWindow = Object.keys(window).length > 0
+  // Always bounded below (crewWindow), so no read reaches back to the start.
+  const window: Record<string, unknown> = { $gte: s.from ?? new Date(0) }
+  if (s.to) window.$lte = s.to
 
   const [tickets, visits, bills] = await Promise.all([
     Ticket.find({
       business: s.businessId,
       assignees: { $in: ids },
-      ...(hasWindow ? { startAt: window } : {}),
+      startAt: window,
     }).select("assignees status"),
     CheckIn.find({
       business: s.businessId,
       user: { $in: ids },
       type: "in",
-      ...(hasWindow ? { at: window } : {}),
+      at: window,
     }).select("user insideFence"),
     Bill.find({
       business: s.businessId,
       status: "issued",
       payment: { $ne: "quotation" },
       issuedBy: { $in: ids },
-      ...(hasWindow ? { createdAt: window } : {}),
+      createdAt: window,
     }).select("issuedBy total"),
   ])
 
@@ -1565,23 +1597,11 @@ async function employeeActivity(s: Scope): Promise<ReportPayload> {
     ],
     totals: [{ label: "Billed", value: money(rows.reduce((n, r) => n + r.billed, 0)) }],
     chart: rankChart(rows, "person", "done", "Tickets finished", "number", 12),
+    ...(s.defaulted ? { note: DEFAULT_WINDOW_NOTE } : {}),
   }
 }
 
 // ---- parameter helpers ---------------------------------------------------
-
-function asDate(value: string | null) {
-  if (!value || Number.isNaN(Date.parse(value))) return null
-  return new Date(value)
-}
-
-/** A "to" date means the whole of that day, not midnight at the start of it. */
-function asEndOfDay(value: string | null) {
-  const at = asDate(value)
-  if (!at) return null
-  at.setHours(23, 59, 59, 999)
-  return at
-}
 
 function asId(value: string | null) {
   return value && Types.ObjectId.isValid(value) ? value : null

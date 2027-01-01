@@ -265,15 +265,19 @@ export function MapPicker({
 }
 
 /**
- * Place search over the geocoding proxy. Typing is debounced because
- * Nominatim asks for at most one lookup a second, and the map stays usable
- * throughout — a result is a shortcut, not the only way to set the marker.
+ * Place search over the geocoding proxy. It searches when asked — Enter or
+ * the Search button — never as someone types: Nominatim's policy forbids
+ * search-as-you-type, and every keystroke would otherwise be a lookup. The
+ * map stays usable throughout; a result is a shortcut, not the only way to
+ * set the marker.
  */
 function PlaceSearch({ onPick }: { onPick: (hit: GeocodeHit) => void }) {
   const box = React.useRef<HTMLDivElement | null>(null)
   const [term, setTerm] = React.useState("")
-  const [debounced, setDebounced] = React.useState("")
+  /** The term last searched for; empty until somebody asks. */
+  const [asked, setAsked] = React.useState("")
   const [open, setOpen] = React.useState(false)
+  const tooShort = term.trim().length < 3
 
   /**
    * The dialog body scrolls and clips its overflow, so a dropdown opening at
@@ -285,62 +289,87 @@ function PlaceSearch({ onPick }: { onPick: (hit: GeocodeHit) => void }) {
     box.current?.scrollIntoView({ block: "center", behavior: "smooth" })
   }
 
-  React.useEffect(() => {
-    const timer = setTimeout(() => setDebounced(term.trim()), 450)
-    return () => clearTimeout(timer)
-  }, [term])
+  function runSearch() {
+    const next = term.trim()
+    if (next.length < 3) return
+    setAsked(next)
+    setOpen(true)
+  }
 
   const search = useQuery({
-    queryKey: ["geocode", debounced],
+    queryKey: ["geocode", asked],
     queryFn: () =>
       apiFetch<{ results: GeocodeHit[]; unavailable?: boolean }>(
-        `/api/geocode?q=${encodeURIComponent(debounced)}`
+        `/api/geocode?q=${encodeURIComponent(asked)}`
       ),
-    enabled: debounced.length >= 3,
+    enabled: asked.length >= 3,
     staleTime: 5 * 60_000,
+    // A refused or failed lookup isn't worth an automatic second request.
+    retry: false,
   })
 
   const results = search.data?.results ?? []
 
   return (
     <div ref={box} className="relative">
-      <div className="border-n-300 focus-within:border-p-500 flex items-center gap-2 rounded-md border bg-white px-3 py-2">
-        <SearchGlyph />
-        <input
-          value={term}
-          onChange={(event) => {
-            setTerm(event.target.value)
-            setOpen(true)
-          }}
-          onFocus={reveal}
-          onKeyDown={(event) => {
-            // Enter inside a dialog would otherwise submit the form behind it.
-            if (event.key === "Enter") event.preventDefault()
-            if (event.key === "Escape") setOpen(false)
-          }}
-          placeholder="Search a place — Balaju, Kathmandu"
-          className="text-n-900 placeholder:text-n-400 w-full bg-transparent text-[13.5px] outline-none"
-        />
-        {term ? (
-          <button
-            type="button"
-            aria-label="Clear search"
-            onClick={() => {
-              setTerm("")
-              setOpen(false)
+      <div className="flex items-center gap-2">
+        <div className="border-n-300 focus-within:border-p-500 flex min-w-0 flex-1 items-center gap-2 rounded-md border bg-white px-3 py-2">
+          <SearchGlyph />
+          <input
+            type="search"
+            value={term}
+            onChange={(event) => setTerm(event.target.value)}
+            onFocus={reveal}
+            onKeyDown={(event) => {
+              // Enter searches — and, inside a dialog, would otherwise submit
+              // the form behind it.
+              if (event.key === "Enter") {
+                event.preventDefault()
+                runSearch()
+              }
+              if (event.key === "Escape") setOpen(false)
             }}
-            className="text-n-400 hover:text-n-700 text-[15px] leading-none"
-          >
-            ×
-          </button>
-        ) : null}
+            aria-label="Search for a place"
+            placeholder="Search a place — Balaju, Kathmandu"
+            className="text-n-900 placeholder:text-n-400 w-full bg-transparent text-[13.5px] outline-none"
+          />
+          {term ? (
+            <button
+              type="button"
+              aria-label="Clear search"
+              onClick={() => {
+                setTerm("")
+                setAsked("")
+                setOpen(false)
+              }}
+              className="text-n-400 hover:text-n-700 text-[15px] leading-none"
+            >
+              ×
+            </button>
+          ) : null}
+        </div>
+        <button
+          type="button"
+          onClick={runSearch}
+          disabled={tooShort || search.isFetching}
+          className="border-n-300 text-n-700 hover:bg-n-100 shrink-0 rounded-md border bg-white px-3 py-2 text-[12.5px] font-semibold disabled:opacity-50"
+        >
+          {search.isFetching ? "Searching…" : "Search"}
+        </button>
       </div>
 
-      {open && debounced.length >= 3 ? (
+      {open && asked.length >= 3 ? (
         <div className="border-n-200 absolute top-full right-0 left-0 z-[1000] mt-1 max-h-[200px] overflow-auto rounded-md border bg-white shadow-[0_12px_28px_rgba(27,24,21,0.16)]">
           {search.isFetching ? (
             <p className="text-n-500 m-0 px-3 py-2.5 text-[12.5px]">
               Searching…
+            </p>
+          ) : search.isError ? (
+            <p className="text-n-500 m-0 px-3 py-2.5 text-[12.5px]">
+              {search.error instanceof Error && search.error.message
+                ? search.error.message
+                : "Search didn't work just now"}{" "}
+              — try again, or tap the map.
             </p>
           ) : search.data?.unavailable ? (
             <p className="text-n-500 m-0 px-3 py-2.5 text-[12.5px]">

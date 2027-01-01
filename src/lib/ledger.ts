@@ -11,6 +11,7 @@ import { Customer } from "@/models/customer"
 import { fromPaisa, toPaisa } from "@/lib/allocations"
 import { kindLabel } from "@/lib/expenses"
 import { balanceOf, type KhataEvent } from "@/lib/khata"
+import { openBillDues } from "@/lib/payments"
 import { dayKeyInZone } from "@/lib/time"
 
 /**
@@ -251,23 +252,156 @@ export async function partyLedger(
  * The party page's older ledger (`partyLedger` above, and its endpoint) is
  * left exactly as it was, for anything that still reads it.
  */
-export async function loadKhata(businessId: string, zone: string) {
+export async function loadKhata(
+  businessId: string,
+  zone: string,
+  /**
+   * One party's statement needs only that party's documents: its bills, its
+   * purchases and the payments touching either or naming it. The events it
+   * gets back are exactly the ones the whole-workspace pass gives that party.
+   */
+  options: { partyId?: string } = {}
+) {
   await connectToDatabase()
-  const business = oid(businessId)
+  const data = options.partyId
+    ? await khataDataForParty(businessId, options.partyId)
+    : await khataData(businessId)
+  const events = khataEvents(data, zone)
+  if (options.partyId) {
+    // Only the one party's list is whole; drop any partial others.
+    for (const key of [...events.keys()]) if (key !== options.partyId) events.delete(key)
+  }
+  return { parties: data.parties, events }
+}
 
+// Only the fields the khata reads, and lean: this runs over every document.
+const PARTY_FIELDS = "name kind phone"
+const PAYMENT_FIELDS =
+  "direction amount method reference note partyRef bill expense purchase paidOn createdAt"
+const PURCHASE_FIELDS = "kind payee partyRef amount reference note spentOn dueDate createdAt"
+
+type KhataBill = {
+  _id: mongoose.Types.ObjectId
+  number: string
+  customer: { name: string }
+  customerRef?: mongoose.Types.ObjectId | null
+  total: number
+  payment: string
+  status: string
+  lineCount: number
+  createdAt: Date
+  dueDate?: Date | null
+}
+
+/** Bills with their line count rather than the lines themselves. */
+function khataBills(match: Record<string, unknown>) {
+  return Bill.aggregate<KhataBill>([
+    { $match: match },
+    {
+      $project: {
+        number: 1,
+        "customer.name": 1,
+        customerRef: 1,
+        total: 1,
+        payment: 1,
+        status: 1,
+        createdAt: 1,
+        dueDate: 1,
+        lineCount: { $size: { $ifNull: ["$lines", []] } },
+      },
+    },
+  ])
+}
+
+function khataParties(business: mongoose.Types.ObjectId) {
+  return Customer.find({ business }).select(PARTY_FIELDS).sort({ name: 1 }).lean()
+}
+
+async function khataData(businessId: string) {
+  const business = oid(businessId)
   const [parties, bills, payments, purchases] = await Promise.all([
-    Customer.find({ business }).sort({ name: 1 }),
-    Bill.find({ business }).select(
-      "number customer customerRef total payment status lines createdAt dueDate"
-    ),
-    Payment.find({ business }).select(
-      "direction amount method reference note partyRef bill expense purchase paidOn createdAt"
-    ),
-    Expense.find({ business, partyRef: { $ne: null } }).select(
-      "kind payee partyRef amount reference note spentOn dueDate createdAt"
-    ),
+    khataParties(business),
+    khataBills({ business }),
+    Payment.find({ business }).select(PAYMENT_FIELDS).lean(),
+    Expense.find({ business, partyRef: { $ne: null } }).select(PURCHASE_FIELDS).lean(),
+  ])
+  return { parties, bills, payments, purchases }
+}
+
+async function khataDataForParty(businessId: string, partyId: string) {
+  const business = oid(businessId)
+  const party = oid(partyId)
+  const parties = await khataParties(business)
+  const self = parties.find((one) => String(one._id) === partyId)
+  const escaped = (self?.name ?? "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+
+  // Its bills: raised for it, or — before it was saved — under its name.
+  const [bills, purchases] = await Promise.all([
+    khataBills({
+      business,
+      $or: [
+        { customerRef: party },
+        ...(self ? [{ "customer.name": new RegExp(`^${escaped}$`, "i") }] : []),
+      ],
+    }),
+    Expense.find({ business, partyRef: party }).select(PURCHASE_FIELDS).lean(),
+  ])
+  const billIds = bills.map((bill) => bill._id)
+  const purchaseIds = purchases.map((one) => one._id)
+  const payments = await Payment.find({
+    business,
+    $or: [
+      { partyRef: party },
+      { bill: { $in: billIds } },
+      { purchase: { $in: purchaseIds } },
+      { expense: { $in: purchaseIds } },
+    ],
+  })
+    .select(PAYMENT_FIELDS)
+    .lean()
+
+  // A payment naming this party against somebody else's bill or purchase
+  // belongs to that one: load what it points at so the rule can tell.
+  const haveBills = new Set(billIds.map(String))
+  const havePurchases = new Set(purchaseIds.map(String))
+  const otherBills = new Set<string>()
+  const otherPurchases = new Set<string>()
+  for (const payment of payments) {
+    if (payment.bill && !haveBills.has(String(payment.bill))) otherBills.add(String(payment.bill))
+    for (const ref of [payment.purchase, payment.expense]) {
+      if (ref && !havePurchases.has(String(ref))) otherPurchases.add(String(ref))
+    }
+  }
+  const [moreBills, morePurchases] = await Promise.all([
+    otherBills.size
+      ? khataBills({ business, _id: { $in: [...otherBills].map(oid) } })
+      : Promise.resolve([]),
+    otherPurchases.size
+      ? Expense.find({
+          business,
+          _id: { $in: [...otherPurchases].map(oid) },
+          partyRef: { $ne: null },
+        })
+          .select(PURCHASE_FIELDS)
+          .lean()
+      : Promise.resolve([]),
   ])
 
+  return {
+    parties,
+    bills: [...bills, ...moreBills],
+    payments,
+    purchases: [...purchases, ...morePurchases],
+  }
+}
+
+type KhataData = Awaited<ReturnType<typeof khataData>>
+
+/** The khata's rules, over whatever documents were loaded (see loadKhata). */
+function khataEvents(
+  { parties, bills, payments, purchases }: KhataData,
+  zone: string
+) {
   const known = new Set(parties.map((party) => String(party._id)))
   const byName = new Map<string, string>()
   for (const party of parties) byName.set(party.name.toLowerCase(), String(party._id))
@@ -315,7 +449,7 @@ export async function loadKhata(businessId: string, zone: string) {
       kind: "sale",
       on,
       what: `Sale ${bill.number}`,
-      detail: `${bill.lines.length} item${bill.lines.length === 1 ? "" : "s"}`,
+      detail: `${bill.lineCount} item${bill.lineCount === 1 ? "" : "s"}`,
       billed: total,
       paid: 0,
       delta: total,
@@ -408,7 +542,71 @@ export async function loadKhata(businessId: string, zone: string) {
     }
   }
 
-  return { parties, events }
+  return events
+}
+
+export type PartyStanding = { bills: number; billed: number; due: number }
+
+/**
+ * The Parties list's columns — each party's bills, what they came to and what
+ * is still due on them — over every bill, not just a page of them. A bill is
+ * a party's by the same rule as the khata's: its reference, or for a bill
+ * raised before the party was saved, the name it was written under.
+ */
+export async function partyStandings(businessId: string) {
+  await connectToDatabase()
+  const business = oid(businessId)
+  const [parties, groups, open] = await Promise.all([
+    Customer.find({ business }).select("name").sort({ name: 1 }).lean(),
+    Bill.aggregate<{ _id: { ref: unknown; name: string }; n: number; paisa: number }>([
+      { $match: { business, status: "issued", payment: { $ne: "quotation" } } },
+      {
+        $group: {
+          _id: { ref: "$customerRef", name: "$customer.name" },
+          n: { $sum: 1 },
+          paisa: { $sum: { $round: [{ $multiply: ["$total", 100] }, 0] } },
+        },
+      },
+    ]),
+    openBillDues(businessId),
+  ])
+
+  const known = new Set(parties.map((party) => String(party._id)))
+  const byName = new Map<string, string>()
+  for (const party of parties) byName.set(party.name.toLowerCase(), String(party._id))
+  const owner = (ref: unknown, name: string) => {
+    const id = ref ? String(ref) : null
+    return id && known.has(id) ? id : byName.get((name ?? "").toLowerCase())
+  }
+
+  const rows = new Map<string, { bills: number; billed: number; due: number }>()
+  const row = (id: string) => {
+    const found = rows.get(id) ?? { bills: 0, billed: 0, due: 0 }
+    rows.set(id, found)
+    return found
+  }
+  for (const group of groups) {
+    const id = owner(group._id.ref, group._id.name)
+    if (!id) continue
+    row(id).bills += group.n
+    row(id).billed += group.paisa
+  }
+  for (const bill of open) {
+    const id = owner(bill.customerRef, bill.name)
+    if (id && bill.duePaisa > 0) row(id).due += bill.duePaisa
+  }
+
+  const standing: Record<string, PartyStanding> = {}
+  let billed = 0
+  let due = 0
+  let owing = 0
+  for (const [id, one] of rows) {
+    standing[id] = { bills: one.bills, billed: fromPaisa(one.billed), due: fromPaisa(one.due) }
+    billed += one.billed
+    due += one.due
+    if (one.due > 0) owing += 1
+  }
+  return { standing, totals: { billed: fromPaisa(billed), due: fromPaisa(due), owing } }
 }
 
 /** Every party's balance, in paisa (+ they owe you, − you owe them). */

@@ -46,3 +46,21 @@ export async function loadCrew(ids: string[], businessId: string) {
 
   return crew
 }
+
+/**
+ * The single-person version, as a field error: the id has to be an active
+ * member of the viewer's workspace, or a guessed id would put someone from
+ * another org on this one's records — and populate their name back.
+ */
+export async function assertActiveMember(
+  id: string,
+  businessId: string,
+  field = "assigneeId"
+) {
+  const found = await User.exists({ _id: id, business: businessId, status: "active" })
+  if (!found) {
+    throw new HttpError(422, "Validation failed", {
+      [field]: ["Pick someone from this workspace"],
+    })
+  }
+}

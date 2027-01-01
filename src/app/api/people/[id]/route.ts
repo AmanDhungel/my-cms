@@ -137,7 +137,10 @@ export async function DELETE(
 
     // An open check-in would be stranded: they can no longer reach the app to
     // close it, so the owner has to settle the ticket first.
-    const openTicket = await Ticket.findOne({ "openCheckIns.user": member._id })
+    const openTicket = await Ticket.findOne({
+      business: viewer.businessId,
+      "openCheckIns.user": member._id,
+    })
 
     if (openTicket) {
       throw new HttpError(
@@ -151,12 +154,37 @@ export async function DELETE(
     await member.save()
     await revokeMobileAccess([member._id])
 
-    // Work nobody has started goes back on the shelf; anything in progress or
-    // finished stays as it is, because it is history now.
+    /*
+     * Work nobody has started is handed back. Where others are on it too,
+     * they carry on without this person; only a ticket that was theirs alone
+     * is cancelled — cancelling is final, and a crewmate's job shouldn't
+     * vanish because someone else left. Anything in progress or finished
+     * stays as it is, because it is history now. This workspace's tickets
+     * only: an account can have worked somewhere else before.
+     */
+    const handedOver = await Ticket.updateMany(
+      {
+        business: viewer.businessId,
+        assignees: member._id,
+        status: "pending",
+        // At least one other person stays on it once they're taken off.
+        "assignees.1": { $exists: true },
+      },
+      { $pull: { assignees: member._id } }
+    )
     const cancelled = await Ticket.updateMany(
-      { assignees: member._id, status: "pending" },
+      { business: viewer.businessId, assignees: member._id, status: "pending" },
       { $set: { status: "cancelled" } }
     )
+
+    const outcome = [
+      cancelled.modifiedCount
+        ? `${cancelled.modifiedCount} unstarted ticket${cancelled.modifiedCount === 1 ? "" : "s"} cancelled`
+        : "",
+      handedOver.modifiedCount
+        ? `taken off ${handedOver.modifiedCount} shared ticket${handedOver.modifiedCount === 1 ? "" : "s"}`
+        : "",
+    ].filter(Boolean)
 
     await logActivity({
       businessId: viewer.businessId,
@@ -164,9 +192,7 @@ export async function DELETE(
       actorId: viewer.id,
       actorName: viewer.name,
       subject: member.name,
-      detail: cancelled.modifiedCount
-        ? `${cancelled.modifiedCount} unstarted ticket${cancelled.modifiedCount === 1 ? "" : "s"} cancelled`
-        : undefined,
+      detail: outcome.length ? outcome.join(" · ") : undefined,
       targetKind: "member",
       targetId: member._id,
       href: "/dashboard/people",
@@ -175,6 +201,7 @@ export async function DELETE(
     return ok({
       member: toUserDTO(member),
       cancelledTickets: cancelled.modifiedCount,
+      handedOverTickets: handedOver.modifiedCount,
     })
   } catch (error) {
     return handleApiError(error)

@@ -24,11 +24,14 @@ export function OfficePicker({
   value,
   onChange,
   showRings = true,
+  disabled = false,
   className,
 }: {
   value: OfficeValue | null
   onChange: (next: OfficeValue | null) => void
   showRings?: boolean
+  /** Shows the office as it stands, with nothing that can move or change it. */
+  disabled?: boolean
   className?: string
 }) {
   const pin: Pin | null = value ? { lat: value.lat, lng: value.lng } : null
@@ -45,6 +48,8 @@ export function OfficePicker({
     },
     [onChange, value]
   )
+
+  if (disabled) return <OfficeSummary value={value} className={className} />
 
   return (
     <div className={cn("flex flex-col gap-2.5", className)}>
@@ -139,6 +144,42 @@ export function OfficePicker({
           — leave it empty and they can be started from anywhere.
         </span>
       )}
+    </div>
+  )
+}
+
+/** The read-only face: the pinned map and its rings, or a line saying none. */
+function OfficeSummary({
+  value,
+  className,
+}: {
+  value: OfficeValue | null
+  className?: string
+}) {
+  if (!value) {
+    return (
+      <span className={cn("text-n-500 text-[12.5px]", className)}>
+        No office pinned — shifts can be started from anywhere.
+      </span>
+    )
+  }
+
+  return (
+    <div className={cn("flex flex-col gap-2.5", className)}>
+      {value.label ? (
+        <span className="text-[13.5px] font-semibold">{value.label}</span>
+      ) : null}
+      <MapPicker
+        value={{ lat: value.lat, lng: value.lng }}
+        radiusM={value.radiusM}
+        outerRadiusM={value.awayRadiusM}
+        onChange={() => {}}
+        readOnly
+      />
+      <span className="text-n-500 text-[12.5px]">
+        Inside {value.radiusM} m counts as at the office. Past{" "}
+        {value.awayRadiusM} m, starting a shift asks why.
+      </span>
     </div>
   )
 }

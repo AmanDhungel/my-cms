@@ -51,9 +51,19 @@ export default async function DashboardLayout({
   };
 
   if (me.role === "employee") {
-    const shift = await User.findById(me.id).select("shift");
+    const [shift, unread] = await Promise.all([
+      User.findById(me.id).select("shift"),
+      // Seeds the crew's bell; the shell polls it from there.
+      Notification.countDocuments({
+        business: business._id,
+        user: me.id,
+        readAt: { $exists: false },
+      }),
+    ]);
     return (
-      <EmployeeShell viewer={{ ...viewer, shift: shift?.shift ?? null }}>
+      <EmployeeShell
+        viewer={{ ...viewer, shift: shift?.shift ?? null }}
+        unread={unread}>
         {children}
       </EmployeeShell>
     );

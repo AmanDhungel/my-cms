@@ -1,5 +1,6 @@
 "use client"
 
+import Link from "next/link"
 import * as React from "react"
 import { toast } from "sonner"
 import { cn } from "cn"
@@ -229,6 +230,7 @@ export function PaymentsView({ today }: { today: string }) {
                   value={search}
                   onChange={(event) => change(setSearch)(event.target.value)}
                   placeholder="Search payments"
+                  aria-label="Search payments"
                   className="text-n-900 placeholder:text-n-400 w-full border-none bg-transparent text-[13.5px] outline-none"
                 />
               </label>
@@ -284,23 +286,34 @@ export function PaymentsView({ today }: { today: string }) {
               </span>
 
               <div className="flex gap-2 lg:justify-self-end">
-                {/* An expense's cash side is corrected from the expense. */}
-                {payment.expenseId ? null : (
-                  <button
-                    type="button"
-                    onClick={() => setEditing(payment)}
-                    className="border-n-300 text-n-700 hover:bg-n-100 rounded-md border bg-white px-2.5 py-1.5 text-[12.5px] font-semibold"
+                {/* An expense's cash side is corrected, or deleted, from the
+                    expense — on its own it would leave the expense owed. */}
+                {payment.expenseId ? (
+                  <Link
+                    href="/dashboard/expenses"
+                    title="This is the cash side of an expense: edit or delete it there"
+                    className="border-n-300 text-n-600 hover:bg-n-100 rounded-md border bg-white px-2.5 py-1.5 text-[12.5px] font-semibold"
                   >
-                    Edit
-                  </button>
+                    In expenses
+                  </Link>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => setEditing(payment)}
+                      className="border-n-300 text-n-700 hover:bg-n-100 rounded-md border bg-white px-2.5 py-1.5 text-[12.5px] font-semibold"
+                    >
+                      Edit
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDeleting(payment)}
+                      className="border-n-300 text-s-overdue rounded-md border bg-white px-2.5 py-1.5 text-[12.5px] font-semibold hover:bg-[#fdecec]"
+                    >
+                      Delete
+                    </button>
+                  </>
                 )}
-                <button
-                  type="button"
-                  onClick={() => setDeleting(payment)}
-                  className="border-n-300 text-s-overdue rounded-md border bg-white px-2.5 py-1.5 text-[12.5px] font-semibold hover:bg-[#fdecec]"
-                >
-                  Delete
-                </button>
               </div>
             </div>
           ))}

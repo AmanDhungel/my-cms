@@ -95,6 +95,22 @@ const siteSchema = new Schema(
       minlength: 3,
       maxlength: 40,
     },
+    /**
+     * Addresses this site moved away from, each held for it until `until`
+     * (lib/tenancy.ts SLUG_HOLD_MS) so no other workspace can pick one up
+     * the day after and catch its visitors. Empty on every site saved
+     * before holds existed, which simply holds nothing.
+     */
+    previousSlugs: {
+      type: [
+        {
+          _id: false,
+          slug: { type: String, required: true, trim: true, lowercase: true, maxlength: 40 },
+          until: { type: Date, required: true },
+        },
+      ],
+      default: [],
+    },
     template: {
       type: String,
       required: true,
@@ -173,6 +189,8 @@ const siteSchema = new Schema(
 
 // The lookup every tenant request makes, so it is the one that must be fast.
 siteSchema.index({ slug: 1, published: 1 })
+// Whether an address is still held by the site that gave it up.
+siteSchema.index({ "previousSlugs.slug": 1 })
 
 export type SiteDocument = InferSchemaType<typeof siteSchema>
 

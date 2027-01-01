@@ -11,7 +11,8 @@
  * browsers already resolve for any subdomain — `balaju.localhost:3000` works
  * with no hosts file and no DNS.
  */
-export const ROOT_DOMAIN = process.env.NEXT_PUBLIC_ROOT_DOMAIN ?? "localhost"
+// `||`, not `??`: an empty value copied from .env.example means "unset".
+export const ROOT_DOMAIN = process.env.NEXT_PUBLIC_ROOT_DOMAIN?.trim().toLowerCase() || "localhost"
 
 /**
  * Subdomains the platform keeps for itself.
@@ -51,9 +52,28 @@ export const RESERVED_SLUGS = new Set([
 /** Lower case, letters, digits and single hyphens, 3–40 characters. */
 export const SLUG_PATTERN = /^[a-z0-9](?:[a-z0-9-]{1,38}[a-z0-9])$/
 
-export function isValidSlug(slug: string) {
-  return SLUG_PATTERN.test(slug) && !RESERVED_SLUGS.has(slug)
+/**
+ * Hyphens in the third and fourth places are reserved by IDNA: "xn--" is how
+ * an internationalised name travels, and a browser shows it decoded — so
+ * `xn--pple-43d` reads as "аpple" with a Cyrillic а. Refused outright, so no
+ * tenant address can pass for somebody else's.
+ */
+export function isPunycodeLike(slug: string) {
+  return /^[a-z0-9]{2}--/.test(slug)
 }
+
+export function isValidSlug(slug: string) {
+  return SLUG_PATTERN.test(slug) && !RESERVED_SLUGS.has(slug) && !isPunycodeLike(slug)
+}
+
+/**
+ * Set by the proxy on the request it rewrites from a tenant host onto
+ * /sites/<slug>, and stripped from every request that arrives — so its
+ * presence is proof the proxy did the rewrite. /sites/* answers 404 without
+ * it: a tenant's page served on the platform's own host, beside its login,
+ * would be a ready-made phishing page.
+ */
+export const SITE_REWRITE_HEADER = "x-ems-site"
 
 /**
  * A workspace name turned into something that can live in a hostname.
@@ -123,4 +143,29 @@ export function siteUrlFor(slug: string, port?: string | number | null) {
   // Plain http on localhost: a dev machine has no certificate for it.
   const scheme = ROOT_DOMAIN === "localhost" ? "http" : "https"
   return `${scheme}://${siteHostFor(slug, port)}`
+}
+
+/**
+ * How long an address a site moved away from stays held for it. Long
+ * enough that links and printed cards pointing at the old address don't
+ * land on somebody else's site the next morning.
+ */
+export const SLUG_HOLD_MS = 30 * 24 * 60 * 60 * 1000
+
+/**
+ * The addresses a site keeps after moving from `from` to `to`: the old one
+ * held for SLUG_HOLD_MS, the new one no longer needing a hold, and holds
+ * that have run out dropped. Pure.
+ */
+export function nextHeldSlugs(
+  held: readonly { slug: string; until: Date }[],
+  from: string,
+  to: string,
+  now = new Date()
+) {
+  const kept = held.filter(
+    (one) => one.until.getTime() > now.getTime() && one.slug !== from && one.slug !== to
+  )
+  if (from === to) return kept
+  return [...kept, { slug: from, until: new Date(now.getTime() + SLUG_HOLD_MS) }]
 }

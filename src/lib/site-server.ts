@@ -1,8 +1,9 @@
+import { headers } from "next/headers"
 import { cache } from "react"
 
 import { connectToDatabase } from "@/lib/mongodb"
 import { DEFAULT_TEMPLATE } from "@/lib/site-templates"
-import { isValidSlug, slugify } from "@/lib/tenancy"
+import { SITE_REWRITE_HEADER, isValidSlug, slugify } from "@/lib/tenancy"
 import { Business } from "@/models/business"
 import { Site, type SiteContent, type SiteDocument } from "@/models/site"
 import type { HydratedDocument } from "mongoose"
@@ -28,7 +29,7 @@ async function freeSlug(wanted: string) {
   for (let n = 1; n <= 50; n += 1) {
     const candidate = n === 1 ? base : `${base}-${n}`.slice(0, 40)
     if (!isValidSlug(candidate)) continue
-    const taken = await Site.exists({ slug: candidate })
+    const taken = await Site.exists({ $or: [{ slug: candidate }, heldBy(candidate)] })
     if (!taken) return candidate
   }
 
@@ -108,11 +109,31 @@ export const findPublishedSite = cache(async (slug: string) => {
   return Site.hydrate(site)
 })
 
+/**
+ * Whether this render arrived through a tenant host (proxy.ts sets the
+ * header on that rewrite and strips it from everything else). /sites/<slug>
+ * opened directly on the platform's host doesn't, and gets a 404.
+ */
+export async function viaTenantHost(slug: string) {
+  if (!isValidSlug(slug)) return false
+  return (await headers()).get(SITE_REWRITE_HEADER) === slug
+}
+
 /** Whether a subdomain is free for this workspace to take. */
 export async function slugIsFree(slug: string, forBusinessId: string) {
   await connectToDatabase()
-  const holder = await Site.findOne({ slug }).select("business")
+  const [holder, holding] = await Promise.all([
+    Site.findOne({ slug }).select("business"),
+    // An address another site gave up lately is still theirs for a while.
+    Site.exists({ business: { $ne: forBusinessId }, ...heldBy(slug) }),
+  ])
+  if (holding) return false
   return !holder || String(holder.business) === String(forBusinessId)
+}
+
+/** The filter for a site still holding `slug` from before a rename. */
+function heldBy(slug: string) {
+  return { previousSlugs: { $elemMatch: { slug, until: { $gt: new Date() } } } }
 }
 
 /**

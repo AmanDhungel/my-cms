@@ -4,9 +4,13 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { cn } from "cn";
 
+import { BellIcon } from "@/components/dashboard/nav-icons";
 import { SafeImage } from "@/components/dashboard/safe-image";
+import { ShellRoleProvider } from "@/components/dashboard/shell-role";
 import { SignOutButton } from "@/components/dashboard/sign-out-button";
+import { AlertBadge } from "@/components/dashboard/ui";
 import { initialsOf, type Viewer } from "@/components/dashboard/viewer";
+import { useUnreadCount } from "@/lib/queries";
 
 const NAV = [
   { href: "/dashboard", label: "Home", icon: HomeGlyph },
@@ -24,18 +28,23 @@ const NAV = [
  */
 export function EmployeeShell({
   viewer,
+  unread: initialUnread,
   children,
 }: {
   viewer: Viewer;
+  /** Unread notifications at first load; polled from there. */
+  unread: number;
   children: React.ReactNode;
 }) {
   const pathname = usePathname();
+  const unread = useUnreadCount(initialUnread).data?.unread ?? 0;
+  const onNotifications = isActive(pathname, "/dashboard/notifications");
 
   return (
     <div className="bg-n-50 min-h-screen">
       <header className="border-n-200 sticky top-0 z-40 flex items-center justify-between gap-4 border-b bg-[rgba(250,249,247,0.9)] px-5 py-3 backdrop-blur-[14px] lg:px-7">
         <div className="flex items-center gap-2.5">
-          <Link href="/" className="cursor-pointer flex items-center gap-2.5">
+          <Link href="/dashboard" className="cursor-pointer flex items-center gap-2.5">
             <span
               aria-hidden
               className="bg-p-500 flex size-6 items-center justify-center rounded-[7px]">
@@ -123,6 +132,23 @@ export function EmployeeShell({
                 </Link>
               );
             })}
+            {/* Desktop only: the phone bar has no room for a seventh tab, so
+                there the bell sits on the home screen instead. */}
+            <Link
+              href="/dashboard/notifications"
+              aria-current={onNotifications ? "page" : undefined}
+              className={cn(
+                "flex items-center justify-between gap-2 rounded-lg px-2 py-2 text-[13.5px] transition-colors",
+                onNotifications
+                  ? "text-p-700 bg-white font-semibold shadow-[0_1px_2px_rgba(27,24,21,0.05)]"
+                  : "text-n-700 hover:bg-n-200/60 font-medium",
+              )}>
+              <span className="flex items-center gap-2.5">
+                <BellIcon className="size-[15px]" />
+                Notifications
+              </span>
+              {unread > 0 ? <AlertBadge count={unread} /> : null}
+            </Link>
           </nav>
 
           <div className="border-n-200 mt-auto flex flex-col gap-2 rounded-[10px] border bg-white p-3.5">
@@ -143,7 +169,7 @@ export function EmployeeShell({
         <div className="flex min-w-0 flex-col sm:max-lg:items-center sm:max-lg:bg-[repeating-linear-gradient(118deg,var(--n-100)_0_26px,#edeae4_26px_52px)] sm:max-lg:px-8 sm:max-lg:py-9">
           <div className="sm:max-lg:border-n-300 sm:max-lg:bg-n-50 flex w-full flex-1 flex-col sm:max-lg:max-w-[390px] sm:max-lg:flex-none sm:max-lg:rounded-[26px] sm:max-lg:border sm:max-lg:shadow-[0_18px_44px_rgba(27,24,21,0.16)]">
             <div className="flex-1 [animation:ems-view-in_.35s_cubic-bezier(.2,.7,.2,1)_both] sm:max-lg:overflow-hidden sm:max-lg:rounded-t-[26px]">
-              {children}
+              <ShellRoleProvider shell="crew">{children}</ShellRoleProvider>
             </div>
 
             <nav className="border-n-200 bg-n-100 sticky bottom-0 grid grid-cols-6 gap-0.5 border-t px-3 pt-2.5 pb-4 sm:max-lg:rounded-b-[26px] lg:hidden">

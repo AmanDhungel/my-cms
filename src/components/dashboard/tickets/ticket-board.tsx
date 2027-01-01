@@ -64,12 +64,19 @@ export function TicketBoard({
   tickets,
   timeZone,
   canMove,
+  doneTotal,
   onEdit,
   onView,
 }: {
   tickets: TicketDTO[]
   timeZone: string
   canMove: boolean
+  /**
+   * Every completed ticket in the scope. The list carries only the most
+   * recent closed ones, so the column says "40 of 312" rather than pass the
+   * page off as the whole count.
+   */
+  doneTotal?: number
   onEdit: (ticket: TicketDTO) => void
   onView: (ticket: TicketDTO) => void
 }) {
@@ -137,7 +144,11 @@ export function TicketBoard({
                 </span>
               </span>
               <span className="text-n-500 font-mono text-[11px]">
-                {cards.length}
+                {column.status === "done" &&
+                doneTotal !== undefined &&
+                doneTotal > cards.length
+                  ? `${cards.length} of ${doneTotal}`
+                  : cards.length}
               </span>
             </header>
             <p className="text-n-400 m-0 -mt-1.5 px-1 text-[11.5px]">
@@ -249,20 +260,28 @@ function Card({
             <span className="text-n-400 text-[12px]">Unassigned</span>
           ) : (
             <>
-              {ticket.assignees.slice(0, 3).map((member) => (
-                <span
-                  key={member.id}
-                  title={member.name}
-                  className={cn(
-                    "font-heading flex size-[22px] shrink-0 items-center justify-center rounded-full text-[9.5px] font-semibold",
-                    ticket.onSite.some((entry) => entry.id === member.id)
-                      ? "bg-p-500 text-white"
-                      : "bg-n-100 text-n-600",
-                  )}
-                >
-                  {initialsOf(member.name)}
-                </span>
-              ))}
+              {ticket.assignees.slice(0, 3).map((member) => {
+                // Said in words as well as colour, so it reads without
+                // telling teal from grey.
+                const here = ticket.onSite.some((entry) => entry.id === member.id)
+                const label = here ? `${member.name} · on site` : member.name
+                return (
+                  <span
+                    key={member.id}
+                    title={label}
+                    role="img"
+                    aria-label={label}
+                    className={cn(
+                      "font-heading flex size-[22px] shrink-0 items-center justify-center rounded-full text-[9.5px] font-semibold",
+                      here
+                        ? "bg-p-500 ring-p-200 text-white ring-2"
+                        : "bg-n-100 text-n-600",
+                    )}
+                  >
+                    {initialsOf(member.name)}
+                  </span>
+                )
+              })}
               {ticket.assignees.length > 3 ? (
                 <span className="text-n-500 ml-0.5 font-mono text-[10.5px]">
                   +{ticket.assignees.length - 3}
@@ -277,7 +296,13 @@ function Card({
       </div>
 
       {ticket.onSite.length > 0 ? (
-        <span className="text-p-600 font-mono text-[10.5px]">
+        <span
+          className="text-p-600 font-mono text-[10.5px]"
+          title={ticket.onSite
+            .map((entry) => entry.name)
+            .filter(Boolean)
+            .join(", ")}
+        >
           {ticket.onSite.length} ON SITE ·{" "}
           {clock(
             ticket.onSite.reduce((first, entry) =>

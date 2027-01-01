@@ -1,30 +1,16 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { redirect } from "next/navigation";
 
-import { auth } from "@/auth";
 import { SignOutButton } from "@/components/dashboard/sign-out-button";
-import { isSuperAdmin } from "@/lib/auth/super-admin";
-import { connectToDatabase } from "@/lib/mongodb";
-import { User } from "@/models/user";
+import { requireSuperAdminPage } from "@/lib/auth/page-guards";
 
 export const dynamic = "force-dynamic";
 
 export const metadata: Metadata = { title: "Where to · EMS" };
 
 export default async function ChoosePage() {
-  const session = await auth();
-
-  if (!session?.user?.id) {
-    redirect("/login");
-  }
-
-  await connectToDatabase();
-  const me = await User.findById(session.user.id).select("name email");
-
-  if (!me || !isSuperAdmin(me.email)) {
-    redirect("/dashboard");
-  }
+  // Same check as /admin, stale sessions included (lib/auth/page-guards.ts).
+  const me = await requireSuperAdminPage();
 
   return (
     <main className="bg-n-50 flex min-h-screen items-center justify-center px-6 py-16">

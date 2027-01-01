@@ -7,9 +7,19 @@ import { logActivity } from "@/lib/activity"
 import { notifySupervisors } from "@/lib/notify"
 import { loadTicketForViewer } from "@/lib/tickets"
 import { requestSchemaChecked } from "@/lib/validations/work"
-import { REQUEST_STATUSES, WorkRequest, toRequestDTO } from "@/models/request"
+import {
+  REQUEST_STATUSES,
+  WorkRequest,
+  toRequestDTO,
+  type RequestStatus,
+} from "@/models/request"
 
 export const runtime = "nodejs"
+
+/** A ceiling, not a page: pending requests are meant to be decided. */
+const MAX_PENDING = 1000
+/** How many decided requests come along, most recent first. */
+const DECIDED_SHOWN = 200
 
 /** Employees see their own; owners and supervisors see the whole workspace. */
 export async function GET(request: NextRequest) {
@@ -24,23 +34,45 @@ export async function GET(request: NextRequest) {
     }
 
     const status = request.nextUrl.searchParams.get("status")
-    if (status && REQUEST_STATUSES.includes(status as never)) {
-      filter.status = status
-    }
+    const only =
+      status && REQUEST_STATUSES.includes(status as RequestStatus)
+        ? (status as RequestStatus)
+        : null
 
-    const requests = await WorkRequest.find(filter)
-      .sort({ status: 1, createdAt: -1 })
-      .limit(200)
-      .populate("user", "name")
+    // Newest first, on the (business, status, createdAt) index. An empty
+    // list matches nothing, which is how a status filter skips a half.
+    const newest = (statuses: RequestStatus[], limit: number) =>
+      WorkRequest.find({ ...filter, status: { $in: statuses } })
+        .sort({ createdAt: -1 })
+        .limit(limit)
+        .populate("user", "name")
 
-    const all = requests.map(toRequestDTO)
+    /*
+     * Everything still waiting, always — it's the work on the owner's plate,
+     * and the nav badge counts all of it. Decisions are history, so only the
+     * most recent of those come along. (Sorting by status and capping the
+     * lot used to let 200 approvals push every pending request off the end.)
+     */
+    const [pending, decided, tally] = await Promise.all([
+      newest(!only || only === "pending" ? ["pending"] : [], MAX_PENDING),
+      newest(
+        only ? (only === "pending" ? [] : [only]) : ["approved", "rejected"],
+        DECIDED_SHOWN
+      ),
+      // The cards above the list count everything, not just what is shown.
+      Promise.all(
+        (["pending", "approved", "rejected"] as const).map((one) =>
+          WorkRequest.countDocuments({ ...filter, status: one })
+        )
+      ),
+    ])
 
     return ok({
-      requests: all,
+      requests: [...pending, ...decided].map(toRequestDTO),
       counts: {
-        pending: all.filter((r) => r.status === "pending").length,
-        approved: all.filter((r) => r.status === "approved").length,
-        rejected: all.filter((r) => r.status === "rejected").length,
+        pending: tally[0],
+        approved: tally[1],
+        rejected: tally[2],
       },
     })
   } catch (error) {
@@ -65,7 +97,10 @@ export async function POST(request: Request) {
 
     // One open request of a kind at a time keeps a double submit — or an
     // impatient employee — from filling the owner's queue with duplicates.
+    // This workspace's only: a request left pending in a workspace they
+    // moved from isn't one this owner can decide.
     const open = await WorkRequest.findOne({
+      business: viewer.businessId,
       user: viewer.id,
       kind: values.kind,
       status: "pending",

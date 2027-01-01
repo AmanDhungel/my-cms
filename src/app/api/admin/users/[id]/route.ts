@@ -1,6 +1,7 @@
 import { z } from "zod"
 
 import { handleApiError, HttpError, ok, readJson } from "@/lib/api-response"
+import { logAdminAction } from "@/lib/auth/admin-audit"
 import { requireSuperAdmin } from "@/lib/auth/guards"
 import { revokeMobileAccess } from "@/lib/auth/mobile-sessions"
 import { isSuperAdmin } from "@/lib/auth/super-admin"
@@ -20,7 +21,7 @@ export async function PATCH(
   ctx: RouteContext<"/api/admin/users/[id]">
 ) {
   try {
-    await requireSuperAdmin()
+    const admin = await requireSuperAdmin()
     const { id } = await ctx.params
     const { blocked } = blockSchema.parse(await readJson(request))
 
@@ -34,6 +35,7 @@ export async function PATCH(
       throw new HttpError(409, "A super admin can't be blocked")
     }
 
+    const before = user.blockedAt ? "blocked" : "active"
     if (blocked) {
       user.blockedAt = new Date()
     } else {
@@ -43,6 +45,15 @@ export async function PATCH(
     // A block ends the account's mobile tokens at once (web sessions are
     // already refused by the guard's blockedAt check).
     if (blocked) await revokeMobileAccess([user._id])
+
+    await logAdminAction(admin, {
+      action: blocked ? "user_blocked" : "user_unblocked",
+      targetKind: "user",
+      targetId: user._id,
+      targetLabel: user.email,
+      before,
+      after: blocked ? "blocked" : "active",
+    })
 
     return ok({ user: toUserDTO(user) })
   } catch (error) {

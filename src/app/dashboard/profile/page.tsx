@@ -1,5 +1,6 @@
 import type { Metadata } from "next"
 
+import { ChangePasswordForm } from "@/components/auth/change-password-form"
 import { EmployeeScreen } from "@/components/dashboard/employee/screen"
 import { SignOutButton } from "@/components/dashboard/sign-out-button"
 import { initialsOf } from "@/components/dashboard/viewer"
@@ -12,7 +13,9 @@ import { User, toUserDTO } from "@/models/user"
 export const metadata: Metadata = { title: "Profile · EMS" }
 
 export default async function ProfilePage() {
-  const viewer = await requirePageRole("employee")
+  // Every role: this is also where an owner or a supervisor changes their
+  // password.
+  const viewer = await requirePageRole("owner", "supervisor", "employee")
 
   await connectToDatabase()
 
@@ -48,6 +51,8 @@ export default async function ProfilePage() {
         <Row label="Shift" value={user.shift ?? "Not set"} />
         <Row label="Workspace" value={business.name} />
       </div>
+
+      <ChangePasswordForm />
 
       <SignOutButton className="border-n-300 text-n-700 hover:bg-n-100 rounded-md border bg-white px-3 py-2.5 text-center text-[13.5px] font-semibold transition-colors lg:self-start lg:px-5" />
     </EmployeeScreen>

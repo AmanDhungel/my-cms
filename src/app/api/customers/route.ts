@@ -1,23 +1,34 @@
 import { handleApiError, HttpError, ok, readJson } from "@/lib/api-response"
 import { requireRole } from "@/lib/auth/guards"
 import { sameText } from "@/lib/inventory"
+import { partyStandings } from "@/lib/ledger"
 import { connectToDatabase } from "@/lib/mongodb"
 import { customerSchema } from "@/lib/validations/customers"
 import { Customer, toCustomerDTO } from "@/models/customer"
 
 export const runtime = "nodejs"
 
-/** Everyone the workspace bills. Owners and supervisors, like the bills. */
+/**
+ * Everyone the workspace bills, with each one's bills, billed total and what
+ * is still due — added up over every bill on the server (lib/ledger.ts), so
+ * the list's figures don't stop at the bills one page loads. Owners and
+ * supervisors, like the bills.
+ */
 export async function GET() {
   try {
     const viewer = await requireRole("owner", "supervisor")
     await connectToDatabase()
 
-    const customers = await Customer.find({ business: viewer.businessId })
-      .sort({ name: 1 })
-      .limit(1000)
+    const [customers, standings] = await Promise.all([
+      Customer.find({ business: viewer.businessId }).sort({ name: 1 }).limit(1000),
+      partyStandings(viewer.businessId),
+    ])
 
-    return ok({ customers: customers.map(toCustomerDTO) })
+    return ok({
+      customers: customers.map(toCustomerDTO),
+      standing: standings.standing,
+      totals: standings.totals,
+    })
   } catch (error) {
     return handleApiError(error)
   }

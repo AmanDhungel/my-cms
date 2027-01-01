@@ -144,6 +144,13 @@ export function DayBookPanel({ today }: { today: string }) {
                 </Link>
               ))
             )}
+            {data.truncated ? (
+              <p className="text-n-500 m-0 px-[18px] py-3 text-[12.5px]">
+                Showing the latest {data.entries.length.toLocaleString("en-US")} of{" "}
+                {(data.count ?? data.entries.length).toLocaleString("en-US")} movements. The
+                totals above count all of them — pick fewer days to list the rest.
+              </p>
+            ) : null}
           </Panel>
         </>
       )}

@@ -26,6 +26,7 @@ import {
   useProjects,
   useUpdateOperation,
 } from "@/lib/queries"
+import { useUnsavedGuard } from "@/lib/use-unsaved-guard"
 import { operationSchema } from "@/lib/validations/operations"
 import {
   OPERATION_STATUSES,
@@ -35,6 +36,8 @@ import {
 import type { OperationDTO } from "@/models/operation"
 
 type Errors = Partial<Record<string, string>>
+
+const DISCARD = "Discard your changes to this entry?"
 
 /**
  * One dialog behind all four kinds. What changes between them is the wording
@@ -53,9 +56,20 @@ export function OperationDialog({
   onClose: () => void
 }) {
   const copy = KIND_COPY[kind]
+  /*
+   * Escape and a click outside close the dialog without going through the
+   * body's own Cancel button, so the body lends the dialog its check: with
+   * unsaved changes, closing asks first.
+   */
+  const mayCloseRef = React.useRef<() => boolean>(() => true)
 
   return (
-    <Dialog open={open} onOpenChange={(next) => (next ? null : onClose())}>
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!next && mayCloseRef.current()) onClose()
+      }}
+    >
       <DialogContent
         overlayClassName={emsDialogOverlay}
         className={cn(
@@ -74,7 +88,12 @@ export function OperationDialog({
         {/* Mounted only while open, so each visit starts from the record as it
             stands rather than from whatever was typed last time. */}
         {open ? (
-          <Body kind={kind} entry={entry} onClose={onClose} />
+          <Body
+            kind={kind}
+            entry={entry}
+            onClose={onClose}
+            mayCloseRef={mayCloseRef}
+          />
         ) : null}
       </DialogContent>
     </Dialog>
@@ -85,14 +104,29 @@ function Body({
   kind,
   entry,
   onClose,
+  mayCloseRef,
 }: {
   kind: OperationKind
   entry?: OperationDTO
   onClose: () => void
+  mayCloseRef: React.RefObject<() => boolean>
 }) {
   const copy = KIND_COPY[kind]
-  const [form, setForm] = React.useState(() => blank(kind, entry))
+  // Kept, not recomputed: a new entry starts from "now", which moves.
+  const [initial] = React.useState(() => blank(kind, entry))
+  const [form, setForm] = React.useState(initial)
   const [errors, setErrors] = React.useState<Errors>({})
+
+  const dirty = JSON.stringify(form) !== JSON.stringify(initial)
+  useUnsavedGuard(dirty, DISCARD)
+
+  function requestClose() {
+    return !dirty || window.confirm(DISCARD)
+  }
+
+  React.useEffect(() => {
+    mayCloseRef.current = requestClose
+  })
 
   const people = usePeople()
   const projects = useProjects("active")
@@ -126,15 +160,16 @@ function Body({
       kind,
       title: form.title,
       details: form.details || undefined,
-      // A whole-day entry is stored at midday, so a reader in any nearby zone
-      // still sees the day that was picked.
+      // Instants, worked out here: the server's own zone is not the one the
+      // times were picked in. A whole-day entry is stored at local midday,
+      // so a reader in any nearby zone still sees the day that was picked.
       startAt: form.allDay
-        ? `${form.startDate}T12:00`
-        : `${form.startDate}T${form.startTime || "09:00"}`,
+        ? toIso(form.startDate, "12:00")
+        : toIso(form.startDate, form.startTime || "09:00"),
       endAt:
         form.allDay || !form.endTime
           ? undefined
-          : `${form.startDate}T${form.endTime}`,
+          : toIso(form.startDate, form.endTime),
       allDay: form.allDay,
       status: form.status,
       priority: form.priority,
@@ -364,7 +399,9 @@ function Body({
       <DialogFooter className="gap-2 sm:gap-2.5">
         <button
           type="button"
-          onClick={onClose}
+          onClick={() => {
+            if (requestClose()) onClose()
+          }}
           className="border-n-300 text-n-700 hover:bg-n-100 rounded-md border bg-white px-4 py-2.5 text-sm font-semibold"
         >
           Cancel
@@ -393,7 +430,11 @@ function placeholderFor(kind: OperationKind) {
   return "e.g. VAT return filed"
 }
 
-/** The form's shape, seeded from an existing entry when editing one. */
+/**
+ * The form's shape, seeded from an existing entry when editing one. The
+ * stored instants are read back in the browser's own zone — the same one
+ * `toIso` writes them in — so saving without a change moves nothing.
+ */
 function blank(kind: OperationKind, entry?: OperationDTO) {
   const start = entry ? new Date(entry.startAt) : new Date()
   const end = entry?.endAt ? new Date(entry.endAt) : null
@@ -425,4 +466,14 @@ function localTime(at: Date) {
 
 function pad(value: number) {
   return String(value).padStart(2, "0")
+}
+
+/**
+ * A picked day and wall-clock time, as the instant they mean in the browser's
+ * zone. Empty when the day is, so the schema says to pick one.
+ */
+function toIso(day: string, time: string) {
+  if (!day) return ""
+  const at = new Date(`${day}T${time}`)
+  return Number.isNaN(at.getTime()) ? "" : at.toISOString()
 }

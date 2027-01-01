@@ -36,12 +36,16 @@ export function RemoveMemberDialog({
   function remove() {
     if (mutation.isPending) return
     mutation.mutate(undefined, {
-      onSuccess: ({ cancelledTickets }) => {
-        toast.success(
+      onSuccess: ({ cancelledTickets, handedOverTickets }) => {
+        const notes = [
           cancelledTickets > 0
-            ? `${member.name} removed · ${cancelledTickets} unstarted ticket${cancelledTickets === 1 ? "" : "s"} cancelled`
-            : `${member.name} removed`
-        )
+            ? `${cancelledTickets} unstarted ticket${cancelledTickets === 1 ? "" : "s"} cancelled`
+            : "",
+          handedOverTickets
+            ? `left with the rest of the crew on ${handedOverTickets}`
+            : "",
+        ].filter(Boolean)
+        toast.success([`${member.name} removed`, ...notes].join(" · "))
         onClose()
       },
       onError: (error) => reportMutationError(error),
@@ -69,7 +73,8 @@ export function RemoveMemberDialog({
             until a workspace invites them.
           </Point>
           <Point tone="bad">
-            Tickets they hadn&rsquo;t started are cancelled.
+            Tickets they hadn&rsquo;t started are cancelled if they were the
+            only one on them; shared ones carry on with the rest of the crew.
           </Point>
           <Point tone="good">
             Their finished work, check-ins and attendance stay exactly as they

@@ -32,12 +32,10 @@ import {
 import { money } from "@/lib/billing"
 import {
   reportMutationError,
-  useBills,
   useCustomers,
   useDeleteCustomer,
   useKhata,
 } from "@/lib/queries"
-import type { BillDTO } from "@/models/bill"
 import type { CustomerDTO } from "@/models/customer"
 import { useViewer } from "@/lib/use-viewer"
 import { BalancePill } from "@/components/dashboard/customers/balance-pill"
@@ -65,7 +63,6 @@ export function CustomersView() {
   const [deleting, setDeleting] = React.useState<CustomerDTO | null>(null)
 
   const query = useCustomers()
-  const bills = useBills()
   // Where each party stands (lib/khata.ts) — the owner's view of the money.
   const khata = useKhata(isOwner)
   const balanceById = new Map(
@@ -75,7 +72,9 @@ export function CustomersView() {
   const [sortBy, setSortBy] = React.useState<"name" | "amount">("name")
 
   const customers = query.data?.customers ?? []
-  const standing = standingOf(customers, bills.data?.bills ?? [])
+  // What each one has been billed and still owes, added up over every bill
+  // on the server (lib/ledger.ts partyStandings) — not over a page of them.
+  const standing = new Map<string, Standing>(Object.entries(query.data?.standing ?? {}))
 
   const needle = search.trim().toLowerCase()
   const visible = customers
@@ -105,17 +104,7 @@ export function CustomersView() {
 
   const shown = paginate(visible, page, PER_PAGE)
 
-  const totals = customers.reduce(
-    (sum, customer) => {
-      const row = standing.get(customer.id)
-      return {
-        billed: sum.billed + (row?.billed ?? 0),
-        due: sum.due + (row?.due ?? 0),
-        owing: sum.owing + ((row?.due ?? 0) > 0 ? 1 : 0),
-      }
-    },
-    { billed: 0, due: 0, owing: 0 }
-  )
+  const totals = query.data?.totals ?? { billed: 0, due: 0, owing: 0 }
 
   return (
     <DashboardMain className="gap-5">
@@ -233,6 +222,7 @@ export function CustomersView() {
                   setPage(1)
                 }}
                 placeholder="Search customers"
+                aria-label="Search customers"
                 className="text-n-900 placeholder:text-n-400 w-full border-none bg-transparent text-[13.5px] outline-none"
               />
             </label>
@@ -353,12 +343,15 @@ export function CustomersView() {
                 ) : null}
 
                 <div className="flex gap-2 lg:justify-end">
-                  <Link
-                    href={`/dashboard/customers/${customer.id}`}
-                    className="border-n-300 text-n-700 hover:bg-n-100 rounded-md border bg-white px-2.5 py-1.5 text-[12.5px] font-semibold"
-                  >
-                    Ledger
-                  </Link>
+                  {/* The party page is the owner's: it is all money. */}
+                  {isOwner ? (
+                    <Link
+                      href={`/dashboard/customers/${customer.id}`}
+                      className="border-n-300 text-n-700 hover:bg-n-100 rounded-md border bg-white px-2.5 py-1.5 text-[12.5px] font-semibold"
+                    >
+                      Ledger
+                    </Link>
+                  ) : null}
                   <button
                     type="button"
                     onClick={() => setEditing(customer)}
@@ -454,9 +447,17 @@ function DeleteDialog({
 
         <p className="text-n-600 m-0 text-[13.5px] leading-relaxed">
           {standing && standing.bills > 0
-            ? `Their ${standing.bills} bill${standing.bills === 1 ? "" : "s"} stay exactly as they are — each carries its own copy of the name and address. Only the saved record goes, so you would have to type them again next time.`
-            : "Only the saved record goes. Nothing else points at it."}
+            ? `They have ${standing.bills} bill${standing.bills === 1 ? "" : "s"} on record, and their balance is worked out from those — so they can't be deleted. Edit their details instead.`
+            : "Only the saved record goes. A party with bills, payments, purchases or estimates on record can't be deleted — their balance is worked out from those."}
         </p>
+
+        {mutation.isError ? (
+          <p role="alert" className="text-s-overdue m-0 text-[13px] leading-relaxed">
+            {mutation.error instanceof Error
+              ? mutation.error.message
+              : "That didn't go through. Try again."}
+          </p>
+        ) : null}
 
         <DialogFooter className="gap-2 sm:gap-2.5">
           <button
@@ -475,10 +476,12 @@ function DeleteDialog({
                   toast.success(`${customer.name} deleted`)
                   onClose()
                 },
+                // Shown in the dialog too (above): a refusal says what is
+                // in the way, which is worth more than a passing toast.
                 onError: (error) => reportMutationError(error),
               })
             }}
-            disabled={mutation.isPending}
+            disabled={mutation.isPending || Boolean(standing && standing.bills > 0)}
             className="bg-s-overdue rounded-md px-[18px] py-2.5 text-sm font-semibold text-white hover:brightness-[1.06] disabled:opacity-60"
           >
             {mutation.isPending ? "Deleting…" : "Delete customer"}
@@ -487,38 +490,6 @@ function DeleteDialog({
       </DialogContent>
     </Dialog>
   )
-}
-
-/**
- * What each customer has been billed and still owes. A bill raised before
- * they were saved carries no reference, so those are matched on the name it
- * was written under.
- */
-function standingOf(customers: CustomerDTO[], bills: BillDTO[]) {
-  const byId = new Map<string, Standing>()
-  const byName = new Map<string, string>()
-
-  for (const customer of customers) {
-    byId.set(customer.id, { bills: 0, billed: 0, due: 0 })
-    byName.set(customer.name.toLowerCase(), customer.id)
-  }
-
-  for (const bill of bills) {
-    if (bill.status === "void" || bill.payment === "quotation") continue
-
-    const id =
-      (bill.customerId && byId.has(bill.customerId) ? bill.customerId : null) ??
-      byName.get(bill.customer.name.toLowerCase())
-
-    const row = id ? byId.get(id) : undefined
-    if (!row) continue
-
-    row.bills += 1
-    row.billed += bill.total
-    row.due += bill.due
-  }
-
-  return byId
 }
 
 function SearchIcon() {

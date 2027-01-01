@@ -19,7 +19,14 @@ import { useViewer } from "@/lib/use-viewer"
  * client. Saying that plainly is better than a "Send" button that quietly
  * does nothing.
  */
-export function QuoteReviewPanel({ bill }: { bill: BillDTO }) {
+export function QuoteReviewPanel({
+  bill,
+  timeZone,
+}: {
+  bill: BillDTO
+  /** The workspace's zone, so the server's render and the browser's agree. */
+  timeZone?: string
+}) {
   const { isOwner } = useViewer()
   const router = useRouter()
   const review = bill.review
@@ -30,7 +37,9 @@ export function QuoteReviewPanel({ bill }: { bill: BillDTO }) {
   const [busy, setBusy] = React.useState(false)
   const [link, setLink] = React.useState<string | null>(null)
 
-  const live = Boolean(review && !review.revoked && review.token)
+  // `review.token` is only a fingerprint now, never a usable link: the full
+  // link exists once, in the response that creates it (`link` above).
+  const live = Boolean(review?.live && !review.revoked)
 
   async function share() {
     if (busy) return
@@ -213,9 +222,10 @@ export function QuoteReviewPanel({ bill }: { bill: BillDTO }) {
             day: "2-digit",
             month: "short",
             year: "numeric",
+            timeZone,
           })}
           {review.expiresAt
-            ? ` · good until ${new Date(review.expiresAt).toLocaleDateString("en-GB", { day: "2-digit", month: "short" })}`
+            ? ` · good until ${new Date(review.expiresAt).toLocaleDateString("en-GB", { day: "2-digit", month: "short", timeZone })}`
             : ""}
           . Create a new link if they need it again.
         </p>
@@ -249,6 +259,7 @@ export function QuoteReviewPanel({ bill }: { bill: BillDTO }) {
                   {new Date(remark.at).toLocaleDateString("en-GB", {
                     day: "2-digit",
                     month: "short",
+                    timeZone,
                   })}
                 </span>
               </div>

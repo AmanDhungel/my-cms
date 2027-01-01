@@ -46,6 +46,7 @@ export default async function DashboardPage() {
         shift={me?.shift ?? null}
         // Plain object, not the subdocument — this crosses to the client.
         office={toBusinessDTO(business).office}
+        today={dayKeyInZone(new Date(), business.timeZone)}
       />
     )
   }

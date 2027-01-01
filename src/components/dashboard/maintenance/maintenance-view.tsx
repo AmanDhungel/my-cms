@@ -11,6 +11,7 @@ import {
   emsDialogOverlay,
 } from "@/components/dashboard/dialog-chrome"
 import { ImagePickerList } from "@/components/dashboard/image-picker"
+import { ConfirmShell } from "@/components/dashboard/inventory/delete-dialogs"
 import { PlusIcon } from "@/components/dashboard/nav-icons"
 import { Pagination, paginate } from "@/components/dashboard/pagination"
 import { RowsSkeleton, StatGridSkeleton } from "@/components/dashboard/skeletons"
@@ -366,25 +367,47 @@ export function MaintenanceView({ today }: { today: string }) {
   )
 }
 
+/**
+ * Removing a bench record deletes it and its photographs for good, so the ×
+ * only asks; the dialog does it.
+ */
 function RemoveButton({ row }: { row: MaintenanceDTO }) {
   const mutation = useDeleteMaintenance(row.id)
+  const [asking, setAsking] = React.useState(false)
+  const photos = row.photos?.length ?? 0
 
   return (
-    <button
-      type="button"
-      disabled={mutation.isPending}
-      aria-label={`Remove ${row.item}`}
-      onClick={() => {
-        if (mutation.isPending) return
-        mutation.mutate(undefined, {
-          onSuccess: () => toast.success(`${row.item} removed`),
-          onError: (error) => reportMutationError(error),
-        })
-      }}
-      className="border-n-300 text-n-500 hover:text-s-overdue rounded-md border bg-white px-2 py-1.5 text-[12.5px] font-semibold"
-    >
-      ×
-    </button>
+    <>
+      <button
+        type="button"
+        disabled={mutation.isPending}
+        aria-label={`Remove ${row.item}`}
+        onClick={() => setAsking(true)}
+        className="border-n-300 text-n-500 hover:text-s-overdue rounded-md border bg-white px-2 py-1.5 text-[12.5px] font-semibold"
+      >
+        ×
+      </button>
+      <ConfirmShell
+        open={asking}
+        onClose={() => setAsking(false)}
+        title={`Remove ${row.item}?`}
+        description={row.serialNumber ? `Serial ${row.serialNumber}` : "Repair bench"}
+        body={`This deletes the record${photos ? ` and its ${photos === 1 ? "photo" : `${photos} photos`}` : ""}. It can't be undone.`}
+        confirmLabel="Remove"
+        pendingLabel="Removing…"
+        pending={mutation.isPending}
+        onConfirm={() => {
+          if (mutation.isPending) return
+          mutation.mutate(undefined, {
+            onSuccess: () => {
+              toast.success(`${row.item} removed`)
+              setAsking(false)
+            },
+            onError: (error) => reportMutationError(error),
+          })
+        }}
+      />
+    </>
   )
 }
 

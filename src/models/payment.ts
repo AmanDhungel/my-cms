@@ -101,6 +101,8 @@ paymentSchema.index({ business: 1, partyRef: 1, paidOn: -1 })
 paymentSchema.index({ business: 1, account: 1 })
 // A bill's own payments (the bill page and syncBillPayment).
 paymentSchema.index({ bill: 1, direction: 1 })
+// What has been paid since against a purchase on credit (lib/purchases-server.ts).
+paymentSchema.index({ business: 1, purchase: 1 })
 
 export type PaymentDocument = InferSchemaType<typeof paymentSchema>
 

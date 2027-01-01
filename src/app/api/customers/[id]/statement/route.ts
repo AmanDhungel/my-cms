@@ -54,7 +54,10 @@ export async function GET(
     if (!party) throw new HttpError(404, "That party doesn't exist")
 
     const today = dayKeyInZone(new Date(), business.timeZone)
-    const { events } = await loadKhata(viewer.businessId, business.timeZone)
+    // Just this party's documents, not the whole workspace's.
+    const { events } = await loadKhata(viewer.businessId, business.timeZone, {
+      partyId: String(party._id),
+    })
     const mine = events.get(String(party._id)) ?? []
     const balance = balanceOf(mine)
     const statement = buildStatement(mine, { from, to, types })

@@ -35,6 +35,7 @@ import {
 } from "@/lib/upload-client"
 import { useRevokeOnUnmount, useUnsavedGuard } from "@/lib/use-unsaved-guard"
 import { loadInventorySchemas } from "@/lib/lazy-schemas"
+import { quantity } from "@/lib/billing"
 import { ITEM_UNITS, type ItemUnit } from "@/lib/work-constants"
 import type { ItemDTO } from "@/models/inventory-item"
 import { useViewer } from "@/lib/use-viewer"
@@ -115,6 +116,9 @@ function Body({
   onCreated?: (item: ItemDTO) => void
 }) {
   const [form, setForm] = React.useState(() => blank(item))
+  // The count the form opened with. The server applies the difference to
+  // whatever stock is now, so a sale made meanwhile isn't undone.
+  const [stockWas] = React.useState(() => item?.stock)
   const viewer = useViewer()
   /*
    * Pictures are drafts until Save: picking one previews it from memory and
@@ -249,6 +253,12 @@ function Body({
         toast.success(
           item ? `${result.item.name} updated` : `${result.item.name} added`
         )
+        // Stock moved while the form was open: the change was applied on top.
+        if (item && result.item.stock !== parsed.data.stock) {
+          toast.info(
+            `Stock is now ${quantity(result.item.stock)} ${result.item.unit}: some was sold, bought or used while you were editing, and your change was added to that.`
+          )
+        }
         if (!item) onCreated?.(result.item)
         onClose()
       },
@@ -289,6 +299,7 @@ function Body({
       // An empty box means none of it, not a missing answer.
       price: form.price || 0,
       stock: form.stock || 0,
+      stockWas,
       lowStockAt: form.lowStockAt || 0,
       location: form.location || undefined,
     }

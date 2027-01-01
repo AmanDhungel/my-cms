@@ -13,6 +13,7 @@ import {
 import { ShiftStartDialog } from "@/components/dashboard/employee/shift-start-dialog"
 import { EmployeeTicketCard } from "@/components/dashboard/employee/ticket-card"
 import { CardsSkeleton } from "@/components/dashboard/skeletons"
+import { AlertBadge } from "@/components/dashboard/ui"
 import { Skeleton } from "@/components/ui/skeleton"
 import { getCurrentFix, LocationError } from "@/lib/geolocation"
 import { placeAgainstOffice, type Office } from "@/lib/office"
@@ -23,6 +24,7 @@ import {
   useAttendance,
   useShiftAction,
   useTickets,
+  useUnreadCount,
   type TicketScope,
 } from "@/lib/queries"
 
@@ -36,11 +38,17 @@ export function EmployeeHome({
   name,
   shift,
   office,
+  today: serverToday,
 }: {
   name: string
   shift: string | null
   /** Absent when the workspace has never pinned one; then nothing is asked. */
   office: Office | null
+  /**
+   * Today's date in the workspace's zone, from the server. Reading the clock
+   * during render would give the server and the browser different answers.
+   */
+  today: string
 }) {
   const [scope, setScope] = React.useState<TicketScope>("today")
   const [asking, setAsking] = React.useState<{
@@ -53,15 +61,21 @@ export function EmployeeHome({
 
   const attendance = useAttendance()
   const tickets = useTickets(scope)
+  // The tiles are about today whichever chip is picked below; with "Today"
+  // picked this is the same query, so it costs nothing extra.
+  const todays = useTickets("today")
   const shiftAction = useShiftAction()
+  const unread = useUnreadCount().data?.unread ?? 0
 
   const timeZone = attendance.data?.timeZone ?? "UTC"
+  const todayKey = attendance.data?.today ?? serverToday
   const today = attendance.data?.days.find(
     (day) => day.day === attendance.data?.today
   )
 
   const list = tickets.data?.tickets ?? []
-  const checkedIn = list.filter((ticket) => ticket.myCheckedInAt).length
+  const todaysList = todays.data?.tickets ?? []
+  const checkedIn = todaysList.filter((ticket) => ticket.myCheckedInAt).length
 
   function send(body: Parameters<typeof shiftAction.mutate>[0]) {
     shiftAction.mutate(body, {
@@ -137,15 +151,23 @@ export function EmployeeHome({
 
   return (
     <EmployeeScreen
-      eyebrow={shortDate()}
+      eyebrow={shortDate(todayKey)}
       title="Today's tickets"
       aside={
         <Link
-          href="/dashboard/requests"
-          aria-label="Requests"
-          className="border-n-200 bg-n-100 text-n-700 hover:bg-n-200/60 flex size-[34px] items-center justify-center rounded-full border transition-colors"
+          href="/dashboard/notifications"
+          aria-label={
+            unread > 0 ? `Notifications, ${unread} unread` : "Notifications"
+          }
+          className="border-n-200 bg-n-100 text-n-700 hover:bg-n-200/60 relative flex size-[34px] items-center justify-center rounded-full border transition-colors"
         >
           <BellIcon className="size-4" />
+          {unread > 0 ? (
+            // The link's own label carries the number for a screen reader.
+            <span aria-hidden className="absolute -top-1.5 -right-1.5">
+              <AlertBadge count={unread} />
+            </span>
+          ) : null}
         </Link>
       }
     >
@@ -175,11 +197,11 @@ export function EmployeeHome({
 
         <Tile
           label="ASSIGNED TODAY"
-          value={tickets.isPending ? "…" : String(list.length)}
+          value={todays.isPending ? "…" : String(todaysList.length)}
         />
         <Tile
           label="CHECKED IN"
-          value={tickets.isPending ? "…" : String(checkedIn)}
+          value={todays.isPending ? "…" : String(checkedIn)}
           tone={checkedIn > 0 ? "good" : "muted"}
         />
       </div>
@@ -342,13 +364,16 @@ export function ErrorPanel({ onRetry }: { onRetry: () => void }) {
   )
 }
 
-function shortDate() {
+/** "WED, 10 DEC" from a "YYYY-MM-DD" day key, read as a calendar date. */
+function shortDate(dayKey: string) {
+  const [year, month, day] = dayKey.split("-").map(Number)
   return new Intl.DateTimeFormat("en-GB", {
     weekday: "short",
     day: "numeric",
     month: "short",
+    timeZone: "UTC",
   })
-    .format(new Date())
+    .format(new Date(Date.UTC(year, month - 1, day)))
     .toUpperCase()
 }
 

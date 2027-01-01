@@ -83,6 +83,8 @@ const operationSchema = new Schema(
 // The two queries that run: one kind's list, and the calendar's month.
 operationSchema.index({ business: 1, kind: 1, startAt: 1 })
 operationSchema.index({ business: 1, startAt: 1 })
+// A list split into what is still scheduled and the most recent closed.
+operationSchema.index({ business: 1, kind: 1, status: 1, startAt: -1 })
 
 export type OperationDocument = InferSchemaType<typeof operationSchema>
 

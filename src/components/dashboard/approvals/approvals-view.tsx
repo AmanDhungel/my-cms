@@ -31,6 +31,14 @@ export function ApprovalsView({ canDecide }: { canDecide: boolean }) {
   const all = query.data?.requests ?? []
   const visible = filter === "all" ? all : all.filter((r) => r.status === filter)
   const counts = query.data?.counts
+  const decidedTotal = (counts?.approved ?? 0) + (counts?.rejected ?? 0)
+  const decidedShown = all.filter((r) => r.status !== "pending").length
+  const hidden =
+    filter === "pending"
+      ? 0
+      : filter === "all"
+        ? decidedTotal - decidedShown
+        : (counts?.[filter] ?? 0) - visible.length
 
   return (
     <DashboardMain className="gap-5">
@@ -97,15 +105,25 @@ export function ApprovalsView({ canDecide }: { canDecide: boolean }) {
           }
         />
       ) : (
-        <div className="grid gap-3.5 lg:grid-cols-2 lg:items-start">
-          {visible.map((request) => (
-            <RequestCard key={request.id} request={request}>
-              {canDecide && request.status === "pending" ? (
-                <Decision request={request} />
-              ) : null}
-            </RequestCard>
-          ))}
-        </div>
+        <>
+          <div className="grid gap-3.5 lg:grid-cols-2 lg:items-start">
+            {visible.map((request) => (
+              <RequestCard key={request.id} request={request}>
+                {canDecide && request.status === "pending" ? (
+                  <Decision request={request} />
+                ) : null}
+              </RequestCard>
+            ))}
+          </div>
+          {/* Every waiting request is always here; decided ones are capped
+              to the most recent, so say so rather than look complete. */}
+          {hidden > 0 ? (
+            <p className="text-n-500 m-0 text-[12.5px]">
+              Showing the most recent decisions — {hidden} older{" "}
+              {hidden === 1 ? "one isn't" : "ones aren't"} listed.
+            </p>
+          ) : null}
+        </>
       )}
     </DashboardMain>
   )

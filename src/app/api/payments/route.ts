@@ -81,10 +81,14 @@ export async function POST(request: Request) {
       requireAccount: true,
     })
 
-    if (values.billId) await assertPayableBill(viewer.businessId, values.billId)
-    // Paying off a purchase made on credit: no more than is still owed on it.
+    // Against a bill or a purchase on credit: no more than is still owed on
+    // it. Checked here for a quick answer, and again inside the transaction.
+    const amountPaisa = toPaisa(values.amount)
+    if (values.billId) {
+      await assertPayableBill(viewer.businessId, values.billId, { amountPaisa })
+    }
     if (values.purchaseId) {
-      await assertPayablePurchase(viewer.businessId, values.purchaseId, toPaisa(values.amount))
+      await assertPayablePurchase(viewer.businessId, values.purchaseId, amountPaisa)
     }
 
     const doc = {
@@ -112,6 +116,21 @@ export async function POST(request: Request) {
 
     try {
       await session.withTransaction(async () => {
+        // Again, against what is committed now: a payment saved since the
+        // check above counts, and touching the bill or purchase makes two
+        // racing for the same balance conflict rather than both land.
+        if (values.billId) {
+          await assertPayableBill(viewer.businessId, values.billId, { amountPaisa, session })
+        }
+        if (values.purchaseId) {
+          await assertPayablePurchase(
+            viewer.businessId,
+            values.purchaseId,
+            amountPaisa,
+            undefined,
+            session
+          )
+        }
         const [payment] = await Payment.create([doc], { session })
         createdId = payment._id
         await writeAllocations(

@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from "react"
+import { useRouter } from "next/navigation"
 import { toast } from "sonner"
 import { cn } from "cn"
 
@@ -84,6 +85,7 @@ function Body({
   const create = useCreateProject()
   const update = useUpdateProject(project?.id ?? "")
   const mutation = project ? update : create
+  const router = useRouter()
   // Zod comes with the form, not the page (lib/lazy-schemas.ts).
   React.useEffect(() => {
     void loadWorkSchemas().catch(() => {})
@@ -126,6 +128,9 @@ function Body({
           project ? `${result.project.name} updated` : `${result.project.name} created`
         )
         if (!project) onCreated?.(result.project)
+        // The project page is rendered on the server; without this its
+        // heading would keep the old name until the next navigation.
+        if (project) router.refresh()
         onClose()
       },
       onError: (error) =>

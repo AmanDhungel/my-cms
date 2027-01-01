@@ -32,6 +32,7 @@ import {
 } from "@/components/dashboard/nav-icons";
 import { SectionOff } from "@/components/dashboard/modules/section-off";
 import { SignOutButton } from "@/components/dashboard/sign-out-button";
+import { AlertBadge } from "@/components/dashboard/ui";
 import { initialsOf, type Viewer } from "@/components/dashboard/viewer";
 import {
   ALL_MODULES_ON,
@@ -41,7 +42,7 @@ import {
   visibleSections,
   type ModuleState,
 } from "@/lib/modules";
-import { useUnreadCount } from "@/lib/queries";
+import { useNavCounts, type NavCounts } from "@/lib/queries";
 
 type NavItem = {
   href: string;
@@ -64,39 +65,28 @@ export function OwnerShell({
   viewer: Viewer;
   /** The sections this workspace uses; all of them when it never chose. */
   modules?: ModuleState;
-  counts: {
-    people: number;
-    pendingInvites: number;
-    projects: number;
-    tickets: number;
-    inventory: number;
-    sales: number;
-    customers: number;
-    payments: number;
-    expenses: number;
-    maintenance: number;
-    approvals: number;
-    unread: number;
-  };
+  /** The server's numbers at first load; kept fresh by `useNavCounts`. */
+  counts: NavCounts;
   children: React.ReactNode;
 }) {
   const pathname = usePathname();
-  // Seeded by the server render, then polled so the badge clears without a
-  // full navigation once the feed is read.
-  const unread = useUnreadCount(counts.unread).data.unread;
+  // Seeded by the server render, then polled and refreshed after every save,
+  // so a badge moves without a full page load.
+  const live = useNavCounts(counts).data;
+  const unread = live.unread;
 
   // Icons and badges by link; which links show, in what order and under
   // which heading comes from the shared config (lib/modules.ts), filtered by
   // role first and then by the sections this workspace uses.
   const decorations: Record<string, Omit<NavItem, "href" | "label">> = {
     "/dashboard": { icon: DashboardIcon },
-    "/dashboard/projects": { icon: ProjectsIcon, count: counts.projects },
-    "/dashboard/tickets": { icon: TicketsIcon, count: counts.tickets },
-    "/dashboard/people": { icon: PeopleIcon, count: counts.people },
+    "/dashboard/projects": { icon: ProjectsIcon, count: live.projects },
+    "/dashboard/tickets": { icon: TicketsIcon, count: live.tickets },
+    "/dashboard/people": { icon: PeopleIcon, count: live.people },
     "/dashboard/attendance": { icon: ClockIcon },
     "/dashboard/approvals": {
       icon: ApprovalsIcon,
-      count: counts.approvals,
+      count: live.approvals,
       accent: true,
     },
     // Everything with a date on it that isn't a ticket: what is coming up,
@@ -107,15 +97,15 @@ export function OwnerShell({
     "/dashboard/follow-ups": { icon: LoopIcon },
     "/dashboard/schedules": { icon: RosterIcon },
     "/dashboard/deadlines": { icon: FlagIcon },
-    "/dashboard/maintenance": { icon: WrenchIcon, count: counts.maintenance },
+    "/dashboard/maintenance": { icon: WrenchIcon, count: live.maintenance },
     // Stock and the bills raised against it sit together, away from the
     // day-to-day ticket work above them. Expenses and Payments are the
     // owner's alone; a supervisor records stock purchases from Inventory.
-    "/dashboard/inventory": { icon: BoxIcon, count: counts.inventory },
-    "/dashboard/sales": { icon: ReceiptIcon, count: counts.sales },
-    "/dashboard/customers": { icon: ContactIcon, count: counts.customers },
-    "/dashboard/expenses": { icon: OutgoingIcon, count: counts.expenses },
-    "/dashboard/payments": { icon: WalletIcon, count: counts.payments },
+    "/dashboard/inventory": { icon: BoxIcon, count: live.inventory },
+    "/dashboard/sales": { icon: ReceiptIcon, count: live.sales },
+    "/dashboard/customers": { icon: ContactIcon, count: live.customers },
+    "/dashboard/expenses": { icon: OutgoingIcon, count: live.expenses },
+    "/dashboard/payments": { icon: WalletIcon, count: live.payments },
     // Four groups rather than twenty-five links: each opens a hub listing
     // the reports under it, which keeps the sidebar readable without hiding
     // any.
@@ -149,7 +139,7 @@ export function OwnerShell({
     <div className="bg-n-50 min-h-screen">
       <header className="border-n-200 sticky top-0 z-40 flex items-center justify-between gap-6 border-b bg-[rgba(250,249,247,0.9)] px-7 py-3 backdrop-blur-[14px]">
         <div className="flex items-center gap-2.5">
-          <Link href="/" className="flex items-center gap-2.5">
+          <Link href="/dashboard" className="flex items-center gap-2.5">
             <span
               aria-hidden
               className="bg-p-500 flex size-6 items-center justify-center rounded-[7px]">
@@ -165,17 +155,24 @@ export function OwnerShell({
         </div>
 
         <div className="flex items-center gap-4">
-          <div className="hidden flex-col items-end sm:flex">
-            <span className="text-[13px] font-semibold">{viewer.name}</span>
-            <span className="text-n-500 font-mono text-[10.5px] tracking-[0.05em]">
-              {viewer.role.toUpperCase()}
+          {/* The way to your own account — password included. */}
+          <Link
+            href="/dashboard/profile"
+            aria-label="Your profile"
+            title="Your profile"
+            className="hover:bg-n-100 -my-1 flex items-center gap-4 rounded-lg px-1.5 py-1 text-inherit no-underline transition-colors">
+            <div className="hidden flex-col items-end sm:flex">
+              <span className="text-[13px] font-semibold">{viewer.name}</span>
+              <span className="text-n-500 font-mono text-[10.5px] tracking-[0.05em]">
+                {viewer.role.toUpperCase()}
+              </span>
+            </div>
+            <span
+              aria-hidden
+              className="font-heading bg-p-100 text-p-700 flex size-8 items-center justify-center rounded-[9px] text-[12px] font-semibold">
+              {initialsOf(viewer.name)}
             </span>
-          </div>
-          <span
-            aria-hidden
-            className="font-heading bg-p-100 text-p-700 flex size-8 items-center justify-center rounded-[9px] text-[12px] font-semibold">
-            {initialsOf(viewer.name)}
-          </span>
+          </Link>
           <SignOutButton className="border-n-300 text-n-700 hover:bg-n-100 rounded-md border bg-white px-3 py-1.5 text-[13px] font-semibold transition-colors" />
         </div>
       </header>
@@ -219,7 +216,7 @@ export function OwnerShell({
               label={section.label}
               items={section.items}
               pathname={pathname}
-              pendingInvites={counts.pendingInvites}
+              pendingInvites={live.pendingInvites}
             />
           ))}
 
@@ -234,19 +231,23 @@ export function OwnerShell({
             </Link>
           ) : null}
 
-          <div className="border-n-200 mt-auto flex flex-col gap-2 rounded-[10px] border bg-white p-3.5">
-            <span className="text-n-500 font-mono text-[10.5px] tracking-[0.06em]">
-              INVITE ONLY
-            </span>
-            <p className="text-n-600 m-0 text-[13px] leading-[1.55]">
-              Everyone on the crew joins through a link you send from People.
-            </p>
-            <Link
-              href="/dashboard/people"
-              className="bg-p-500 rounded-md px-3 py-2 text-center text-[13px] font-semibold text-white hover:brightness-[1.06]">
-              Invite someone
-            </Link>
-          </div>
+          {/* Only an owner can send an invite; a supervisor would find no
+              way to do what the card asks. */}
+          {viewer.role === "owner" ? (
+            <div className="border-n-200 mt-auto flex flex-col gap-2 rounded-[10px] border bg-white p-3.5">
+              <span className="text-n-500 font-mono text-[10.5px] tracking-[0.06em]">
+                INVITE ONLY
+              </span>
+              <p className="text-n-600 m-0 text-[13px] leading-[1.55]">
+                Everyone on the crew joins through a link you send from People.
+              </p>
+              <Link
+                href="/dashboard/people"
+                className="bg-p-500 rounded-md px-3 py-2 text-center text-[13px] font-semibold text-white hover:brightness-[1.06]">
+                Invite someone
+              </Link>
+            </div>
+          ) : null}
         </aside>
 
         <div className="min-w-0">
@@ -362,30 +363,6 @@ function NavCount({
   }
 
   return null;
-}
-
-/**
- * The unread badge. Red, circular and never showing a zero — it exists to be
- * noticed from across a desk, so it carries the count and an accessible label
- * rather than colour alone.
- */
-function AlertBadge({
-  count,
-  className,
-}: {
-  count: number;
-  className?: string;
-}) {
-  return (
-    <span
-      aria-label={`${count} unread`}
-      className={cn(
-        "bg-s-overdue grid h-[18px] min-w-[18px] place-items-center rounded-full px-1 font-mono text-[10.5px] leading-none font-semibold text-white tabular-nums",
-        className,
-      )}>
-      {count > 99 ? "99+" : count}
-    </span>
-  );
 }
 
 function MobileNav({

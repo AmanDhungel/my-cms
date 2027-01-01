@@ -1,4 +1,4 @@
-import type { Types } from "mongoose"
+import type { ClientSession, Types } from "mongoose"
 
 import { HttpError } from "@/lib/api-response"
 import { toPaisa } from "@/lib/allocations"
@@ -50,22 +50,52 @@ export async function purchasePayments(
 }
 
 /**
+ * What later payments (`Payment.purchase`) have paid against one purchase,
+ * in paisa — everything but its own cash row. An edit to the purchase can't
+ * take its amount below this, or pay at the time more than what is left.
+ */
+export async function laterPaidPaisa(
+  businessId: string,
+  purchaseId: Types.ObjectId | string,
+  session?: ClientSession
+) {
+  const rows = await Payment.find({ business: businessId, purchase: purchaseId })
+    .select("amount")
+    .session(session ?? null)
+    .lean()
+  return rows.reduce((sum, row) => sum + toPaisa(row.amount), 0)
+}
+
+/**
  * A purchase a payment may be put against: this workspace's, with something
  * still owed on it, and no more than that. `except` leaves a payment being
  * edited out of what is already paid.
+ *
+ * Run it again inside the transaction that writes the payment, with its
+ * session: the purchase is touched there, so two payments racing for the
+ * same balance conflict and one retries against the other's total.
  */
 export async function assertPayablePurchase(
   businessId: string,
   purchaseId: string,
   amountPaisa: number,
-  except?: Types.ObjectId | string
+  except?: Types.ObjectId | string,
+  session?: ClientSession
 ) {
-  const purchase = await Expense.findOne({ _id: purchaseId, business: businessId })
+  const purchase = await Expense.findOne({ _id: purchaseId, business: businessId }).session(
+    session ?? null
+  )
   if (!purchase) throw new HttpError(404, "That purchase doesn't exist")
-  const paid = await paidByPurchase(businessId, [purchase])
-  let already = paid.get(String(purchase._id)) ?? 0
+  const mirror = purchase.payment
+    ? await Payment.findOne({ _id: purchase.payment, business: businessId })
+        .select("amount")
+        .session(session ?? null)
+    : null
+  let already = (mirror ? toPaisa(mirror.amount) : 0) + (await laterPaidPaisa(businessId, purchase._id, session))
   if (except) {
-    const own = await Payment.findOne({ _id: except, purchase: purchase._id }).select("amount")
+    const own = await Payment.findOne({ _id: except, purchase: purchase._id })
+      .select("amount")
+      .session(session ?? null)
     if (own) already -= toPaisa(own.amount)
   }
   const owed = toPaisa(purchase.amount) - already
@@ -75,6 +105,14 @@ export async function assertPayablePurchase(
         ? "Nothing is owed on that purchase any more"
         : `Only ${(owed / 100).toLocaleString("en-US", { minimumFractionDigits: 2 })} is still owed on that purchase`
     throw new HttpError(422, message, { purchaseId: [message] })
+  }
+  if (session) {
+    // A write, not a read: see above.
+    await Expense.updateOne(
+      { _id: purchase._id },
+      { $set: { updatedAt: new Date() } },
+      { session, timestamps: false }
+    )
   }
   return purchase
 }

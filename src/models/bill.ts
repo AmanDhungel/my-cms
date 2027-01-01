@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto"
 import {
   Schema,
   type HydratedDocument,
@@ -130,6 +131,13 @@ const billSchema = new Schema(
       enum: BILL_PAYMENTS,
       default: "unpaid",
     },
+    /**
+     * True when "paid" was reached by recorded payments covering the total
+     * (lib/payments.ts syncBillPayment), so it reopens if they stop covering
+     * it. Absent when the owner marked it paid by hand, and on every bill
+     * from before this existed — those stay paid as they always have.
+     */
+    settledByPayments: { type: Boolean },
     /** Only kept while the bill is on cheque, for reconciling it later. */
     chequeNo: { type: String, trim: true, maxlength: 40 },
     note: { type: String, trim: true, maxlength: 500 },
@@ -142,7 +150,18 @@ const billSchema = new Schema(
      * quotation goes unanswered.
      */
     review: {
+      /**
+       * Only links shared before tokens were hashed still carry this, in
+       * plain text; each is moved into tokenHash on its next use
+       * (lib/quote-review.ts). Anything written here now is hashed on save
+       * — see the hook below.
+       */
       token: { type: String, trim: true, maxlength: 64 },
+      /**
+       * SHA-256 of the link's token. The raw token exists once, in the link
+       * handed over — a database leak can't be replayed into quotations.
+       */
+      tokenHash: { type: String, trim: true, maxlength: 64 },
       /** The email address or phone number it was sent to. */
       invitedTo: { type: String, trim: true, maxlength: 160 },
       invitedAt: { type: Date },
@@ -180,12 +199,43 @@ const billSchema = new Schema(
   { timestamps: true }
 )
 
-// The token is the only way a client's request finds its quotation.
+// The token is the only way a client's request finds its quotation: by its
+// hash, or as plain text on a link shared before hashing.
+billSchema.index({ "review.tokenHash": 1 }, { sparse: true })
 billSchema.index({ "review.token": 1 }, { sparse: true })
 billSchema.index({ business: 1, number: 1 }, { unique: true })
 billSchema.index({ business: 1, createdAt: -1 })
 // A customer's ledger.
 billSchema.index({ business: 1, customerRef: 1, createdAt: 1 })
+
+/** How a quotation link's token is stored and looked up. */
+export function hashQuoteToken(token: string) {
+  return createHash("sha256").update(token).digest("hex")
+}
+
+/*
+ * A raw link token is never what gets stored. Whatever writes review.token
+ * (sharing a quotation does), the save keeps only its hash, in
+ * review.tokenHash; clearing the token clears the hash with it. A withdrawn
+ * link keeps no hash either — withdrawing clears review.token, which on a
+ * hashed link is already empty, so that alone wouldn't reach the hash.
+ */
+billSchema.pre("validate", function () {
+  if (this.isModified("review.token")) {
+    const raw = this.get("review.token") as string | null | undefined
+    if (raw) {
+      this.set("review.tokenHash", hashQuoteToken(raw))
+      this.set("review.token", undefined)
+    } else if (!this.isModified("review.tokenHash")) {
+      // Cleared on purpose — unless this hook just moved it into the hash
+      // and is running again before the save (an explicit validate()).
+      this.set("review.tokenHash", undefined)
+    }
+  }
+  if (this.get("review.revokedAt") && this.get("review.tokenHash")) {
+    this.set("review.tokenHash", undefined)
+  }
+})
 
 export type BillDocument = InferSchemaType<typeof billSchema>
 
@@ -222,8 +272,13 @@ export type BillReviewDTO = {
     fromClient: boolean
     at: string
   }[]
-  /** Never leaves the workspace: the owner needs it to build the link. */
+  /**
+   * Not the credential: that exists once, in the link handed over when it
+   * was made. A short fingerprint of the live link, null once withdrawn.
+   */
   token: string | null
+  /** Whether a link is out there that still works (expiry aside). */
+  live: boolean
 }
 
 export type BillDTO = {
@@ -387,6 +442,12 @@ function toReviewDTO(
       fromClient: one.fromClient,
       at: (one.at as Date).toISOString(),
     })),
-    token: review.token ?? null,
+    token: linkFingerprint(review),
+    live: Boolean(!review.revokedAt && (review.tokenHash || review.token)),
   }
+}
+
+function linkFingerprint(review: { token?: string | null; tokenHash?: string | null }) {
+  const hash = review.tokenHash || (review.token ? hashQuoteToken(review.token) : null)
+  return hash ? hash.slice(0, 12) : null
 }

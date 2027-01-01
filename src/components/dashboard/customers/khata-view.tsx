@@ -17,6 +17,7 @@ import {
   primaryButtonClass,
   secondaryButtonClass,
 } from "@/components/dashboard/ui"
+import { ApiRequestError } from "@/lib/api-client"
 import { money } from "@/lib/billing"
 import { periodPresets, type KhataType } from "@/lib/khata"
 import { usePartyStatement } from "@/lib/queries"
@@ -67,6 +68,8 @@ export function KhataView({ id, tabs }: { id: string; tabs: React.ReactNode }) {
     types: type === "all" ? [] : [type],
   })
   const data = query.data
+  // Deleted, or never in this workspace: no amount of retrying brings it back.
+  const missing = query.error instanceof ApiRequestError && query.error.status === 404
   // The workspace's own today, so "This month" is its month, not the browser's.
   if (data && today !== data.today) setToday(data.today)
 
@@ -109,6 +112,15 @@ export function KhataView({ id, tabs }: { id: string; tabs: React.ReactNode }) {
 
       {query.isPending ? (
         <RowsSkeleton rows={5} />
+      ) : missing ? (
+        <EmptyState
+          message="This party isn't in your workspace any more. It may have been deleted."
+          action={
+            <Link href="/dashboard/customers" className={primaryButtonClass}>
+              Back to parties
+            </Link>
+          }
+        />
       ) : query.isError || !data ? (
         <EmptyState
           message="Couldn't load this ledger. Your connection may have dropped."

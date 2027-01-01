@@ -38,8 +38,11 @@ export async function GET(request: NextRequest) {
     // A day nobody closed is closed here first, so the owner isn't reading
     // shifts that appear to still be running days later.
     await autoCloseFinishedShiftsFor(
+      business._id,
       members.map((member) => ({ userId: member._id, fallbackShift: member.shift })),
-      business.timeZone
+      business.timeZone,
+      // The day on screen, even when it is older than the recent window.
+      { from: day, to: day }
     )
 
     const records = await Attendance.find({

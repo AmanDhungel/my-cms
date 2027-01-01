@@ -9,6 +9,7 @@ import { foreignPictures, uploadsConfigured } from "@/lib/s3"
 import { dayRangeInZone } from "@/lib/time"
 import { maintenanceSchema } from "@/lib/validations/maintenance"
 import { nextUploaders } from "@/lib/image-uploaders"
+import { assertActiveMember } from "@/lib/tickets"
 import { getWorkspace } from "@/lib/workspace"
 import {
   MAINTENANCE_STATUSES,
@@ -69,6 +70,10 @@ export async function POST(request: Request) {
     await connectToDatabase()
     const business = await getWorkspace(viewer)
     const day = (key: string) => dayRangeInZone(key, business.timeZone).start
+
+    if (values.assigneeId) {
+      await assertActiveMember(values.assigneeId, viewer.businessId)
+    }
 
     const row = await MaintenanceItem.create({
       business: viewer.businessId,

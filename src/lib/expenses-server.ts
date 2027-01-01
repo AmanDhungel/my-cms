@@ -105,7 +105,14 @@ export async function recomputeCosts(
     const itemId = new mongoose.Types.ObjectId(id)
 
     const [summed] = await Expense.aggregate<{ qty: number; spend: number }>([
-      { $match: { business: new mongoose.Types.ObjectId(businessId) } },
+      // The item in the first stage too, so the { business, lines.item }
+      // index finds its purchases instead of every expense being unwound.
+      {
+        $match: {
+          business: new mongoose.Types.ObjectId(businessId),
+          "lines.item": itemId,
+        },
+      },
       { $unwind: "$lines" },
       { $match: { "lines.item": itemId } },
       {

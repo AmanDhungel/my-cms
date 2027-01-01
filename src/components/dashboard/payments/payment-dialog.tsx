@@ -35,11 +35,12 @@ import {
 import { money } from "@/lib/billing"
 import {
   reportMutationError,
-  useBills,
   useExpenses,
   useCreatePayment,
+  useOpenBills,
   useUpdatePayment,
 } from "@/lib/queries"
+import { useUnsavedGuard } from "@/lib/use-unsaved-guard"
 import type { PaymentDTO } from "@/models/payment"
 import { paymentSchema } from "@/lib/validations/payments"
 import {
@@ -49,6 +50,8 @@ import {
 } from "@/lib/work-constants"
 
 type Errors = Partial<Record<string, string>>
+
+const DISCARD = "Discard this payment?"
 
 /** Starting values for a new payment (PaymentDialog's `initial`). */
 export type PaymentPrefill = {
@@ -86,8 +89,20 @@ export function PaymentDialog({
    */
   initial?: PaymentPrefill
 }) {
+  /*
+   * Escape and a click outside close the dialog without going through the
+   * body's own Cancel button, so the body lends the dialog its check: with
+   * unsaved changes, closing asks first.
+   */
+  const mayCloseRef = React.useRef<() => boolean>(() => true)
+
   return (
-    <Dialog open={open} onOpenChange={(next) => (next ? null : onClose())}>
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!next && mayCloseRef.current()) onClose()
+      }}
+    >
       <DialogContent
         overlayClassName={emsDialogOverlay}
         className={cn(
@@ -110,6 +125,7 @@ export function PaymentDialog({
             today={today}
             editing={editing}
             initial={initial}
+            mayCloseRef={mayCloseRef}
           />
         ) : null}
       </DialogContent>
@@ -122,11 +138,13 @@ function Body({
   today,
   editing,
   initial,
+  mayCloseRef,
 }: {
   onClose: () => void
   today: string
   editing: PaymentDTO | null
   initial?: PaymentPrefill
+  mayCloseRef: React.RefObject<() => boolean>
 }) {
   const [direction, setDirection] = React.useState<PaymentDirection>(
     editing?.direction ?? initial?.direction ?? "in"
@@ -156,7 +174,42 @@ function Body({
   )
   const [errors, setErrors] = React.useState<Errors>({})
 
-  const bills = useBills()
+  // Changed since the dialog opened: then closing it asks first.
+  const form = JSON.stringify([
+    direction,
+    party,
+    partyId,
+    allocation,
+    amount,
+    method,
+    reference,
+    note,
+    paidOn,
+    billId,
+    purchaseId,
+  ])
+  const [opened] = React.useState(form)
+  const dirty = form !== opened
+  useUnsavedGuard(dirty, DISCARD)
+
+  function requestClose() {
+    if (dirty && !window.confirm(DISCARD)) return false
+    return true
+  }
+
+  React.useEffect(() => {
+    mayCloseRef.current = requestClose
+  })
+
+  // Bills still owing, however old — found on the server rather than in
+  // the latest page of bills, so an old unpaid one can still be picked.
+  const [billSearch, setBillSearch] = React.useState("")
+  const [billQuery, setBillQuery] = React.useState("")
+  React.useEffect(() => {
+    const timer = window.setTimeout(() => setBillQuery(billSearch), 250)
+    return () => window.clearTimeout(timer)
+  }, [billSearch])
+  const bills = useOpenBills(billQuery, direction === "in")
   const expenses = useExpenses()
   const create = useCreatePayment()
   const update = useUpdatePayment(editing?.id ?? "")
@@ -170,14 +223,12 @@ function Body({
     [editing]
   )
 
-  // Anything still owed on, whether nothing has been paid yet or half has —
-  // and, on an edit, the bill this one is already against.
-  const settleable = (bills.data?.bills ?? []).filter(
-    (bill) =>
-      (bill.status === "issued" && bill.due > 0) || bill.id === editing?.bill?.id
-  )
-
+  // Anything still owed on, whether nothing has been paid yet or half has.
+  const settleable = bills.data?.bills ?? []
   const chosen = settleable.find((bill) => bill.id === billId)
+  // The bill already picked — this payment's own on an edit, or one passed
+  // in — stays selectable even when a search hides it or it is settled.
+  const pickedElsewhere = billId && !chosen ? billId : null
 
   // Purchases with something still owed on them — the chosen party's first,
   // and only theirs once one is picked.
@@ -406,6 +457,14 @@ function Body({
           <div className="border-n-200 flex flex-col gap-2.5 rounded-[10px] border bg-white p-3">
             <div className="flex flex-col gap-[7px]">
               <FieldLabel>Against a bill</FieldLabel>
+              <input
+                type="search"
+                value={billSearch}
+                onChange={(event) => setBillSearch(event.target.value)}
+                placeholder="Find a bill by number or customer"
+                aria-label="Find a bill by number or customer"
+                className={cn(inputClass, "py-2 text-[13.5px]")}
+              />
               <select
                 value={billId}
                 onChange={(event) => chooseBill(event.target.value)}
@@ -413,6 +472,13 @@ function Body({
                 className={cn(inputClass, "cursor-pointer py-2 text-[13.5px]")}
               >
                 <option value="">Not against a bill</option>
+                {pickedElsewhere ? (
+                  <option value={pickedElsewhere}>
+                    {editing?.bill?.id === pickedElsewhere && editing.bill.number
+                      ? editing.bill.number
+                      : "The bill already picked"}
+                  </option>
+                ) : null}
                 {settleable.map((bill) => (
                   <option key={bill.id} value={bill.id}>
                     {bill.number} · {bill.customer.name} · {money(bill.due)} due
@@ -439,7 +505,11 @@ function Body({
               </div>
             ) : (
               <span className="text-n-500 text-[12.5px]">
-                Only bills with money still owed on them are listed.
+                {bills.isFetching
+                  ? "Looking…"
+                  : billQuery && settleable.length === 0
+                    ? "No bill still owing matches that."
+                    : "Only bills with money still owed on them are listed."}
               </span>
             )}
           </div>
@@ -487,7 +557,9 @@ function Body({
       <DialogFooter className="gap-2 sm:gap-2.5">
         <button
           type="button"
-          onClick={onClose}
+          onClick={() => {
+            if (requestClose()) onClose()
+          }}
           className="border-n-300 text-n-700 hover:bg-n-100 rounded-md border bg-white px-4 py-2.5 text-sm font-semibold"
         >
           Cancel

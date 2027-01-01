@@ -120,7 +120,12 @@ export function OperationsView({ kind }: { kind: OperationKind }) {
             accent={counts.overdue > 0}
           />
           <StatCard label="NEXT 7 DAYS" value={counts.soon} />
-          <StatCard label="CLOSED" value={counts.done} />
+          {/* The list holds only the newest closed entries; the server's
+              total is the true count. */}
+          <StatCard
+            label="CLOSED"
+            value={query.data?.counts?.done ?? counts.done}
+          />
         </div>
       )}
 

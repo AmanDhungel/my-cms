@@ -1,8 +1,10 @@
 import type { QueryFilter, Types } from "mongoose"
 
+import { HttpError } from "@/lib/api-response"
 import {
+  addDaysToKey,
+  autoCloseOf,
   dayKeyInZone,
-  dayRangeInZone,
   lateByMinutes,
   parseShift,
 } from "@/lib/time"
@@ -104,17 +106,36 @@ export async function markArrival({
   return Attendance.findById(record._id).orFail()
 }
 
+type Departure = Omit<Mark, "shift" | "timeZone" | "place"> & {
+  /**
+   * The day being closed: the one the visit or shift was opened on, which
+   * is not the calendar day of `at` once work runs past midnight.
+   */
+  day: string
+  place?: Omit<NonNullable<Mark["place"]>, "reason" | "note">
+}
+
+/**
+ * Closes a day somebody opened. It never opens one: with no arrival on that
+ * day there is nothing to close, and creating the row here is what used to
+ * leave a "present" day with no start after a check-out past midnight. Null
+ * when there is no such day.
+ */
 export async function markDeparture({
   businessId,
   userId,
   at,
   source,
-  shift,
-  timeZone,
+  day,
   place,
-}: Mark) {
-  const day = dayKeyInZone(at, timeZone)
-  const record = await ensureDay({ businessId, userId, day, shift })
+}: Departure) {
+  const record = await Attendance.findOne({
+    business: businessId,
+    user: userId,
+    day,
+    inAt: { $ne: null },
+  })
+  if (!record) return null
 
   const guard: QueryFilter<AttendanceDocument> =
     source === "manual"
@@ -160,8 +181,15 @@ export async function markDeparture({
 }
 
 /**
- * Upserts the day row. The unique (user, day) index is what makes this safe:
- * a racing insert loses with a duplicate-key error and we read the winner.
+ * Upserts the day row. The unique (business, user, day) index is what makes
+ * this safe: a racing insert loses with a duplicate-key error and we read the
+ * winner.
+ *
+ * Scoped by workspace, so someone who moved here never lands on a row they
+ * left behind in their old one. Until scripts/migrate-attendance-keys.mjs has
+ * swapped the old (user, day) index out, that same move can still collide
+ * with the old row; it is refused rather than written into the other
+ * workspace.
  */
 async function ensureDay({
   businessId,
@@ -174,9 +202,10 @@ async function ensureDay({
   day: string
   shift?: string | null
 }) {
+  const key = { business: businessId, user: userId, day }
   try {
     return await Attendance.findOneAndUpdate(
-      { user: userId, day },
+      key,
       {
         $setOnInsert: {
           business: businessId,
@@ -190,14 +219,17 @@ async function ensureDay({
       { upsert: true, new: true, setDefaultsOnInsert: true }
     ).orFail()
   } catch (error) {
-    if (isDuplicateKey(error)) {
-      return Attendance.findOne({ user: userId, day }).orFail()
-    }
-    throw error
+    if (!isDuplicateKey(error)) throw error
+    const winner = await Attendance.findOne(key)
+    if (winner) return winner
+    throw new HttpError(
+      409,
+      "This day is already recorded under your previous workspace. Ask your owner to look at it."
+    )
   }
 }
 
-function isDuplicateKey(error: unknown) {
+export function isDuplicateKey(error: unknown) {
   return (
     typeof error === "object" &&
     error !== null &&
@@ -214,30 +246,52 @@ function isDuplicateKey(error: unknown) {
  * Manual and derived departures are left alone; this only fills the gap.
  */
 export async function autoCloseFinishedShifts({
+  businessId,
   userId,
   fallbackShift,
   timeZone,
+  also,
 }: {
+  businessId: string | Types.ObjectId
   userId: string | Types.ObjectId
   fallbackShift?: string | null
   timeZone: string
+  also?: DayRange
 }) {
-  await autoCloseFinishedShiftsFor([{ userId, fallbackShift }], timeZone)
+  await autoCloseFinishedShiftsFor(businessId, [{ userId, fallbackShift }], timeZone, also)
 }
+
+/** How far back every read looks for days left open. */
+const RECENT_DAYS = 45
+
+type DayRange = { from: string; to: string }
 
 /**
  * The same, for a whole crew at once: one read for everyone's open days
  * instead of one per person (the crew view used to make one per member).
+ *
+ * Only recent days — plus `also`, the day or month actually being read — so
+ * a busy workspace isn't rescanned back to its first day on every visit. The
+ * (business, user, day) index answers it.
  */
 export async function autoCloseFinishedShiftsFor(
+  businessId: string | Types.ObjectId,
   people: { userId: string | Types.ObjectId; fallbackShift?: string | null }[],
-  timeZone: string
+  timeZone: string,
+  also?: DayRange
 ) {
   if (people.length === 0) return
   const fallbackOf = new Map(people.map((one) => [String(one.userId), one.fallbackShift]))
 
+  const since = addDaysToKey(dayKeyInZone(new Date(), timeZone), -RECENT_DAYS)
+
   const open = await Attendance.find({
+    business: businessId,
     user: people.length === 1 ? people[0].userId : { $in: people.map((one) => one.userId) },
+    $or: [
+      { day: { $gte: since } },
+      ...(also ? [{ day: { $gte: also.from, $lte: also.to } }] : []),
+    ],
     inAt: { $ne: null },
     outAt: { $exists: false },
   })
@@ -248,16 +302,14 @@ export async function autoCloseFinishedShiftsFor(
     // The row's own snapshot wins: editing someone's shift shouldn't rewrite
     // how a day that already happened gets closed.
     const parsed = parseShift(record.shift ?? fallbackOf.get(String(record.user)))
-    if (!parsed) continue
+    if (!parsed || !record.inAt) continue
 
-    const { start } = dayRangeInZone(record.day, timeZone)
-    const endsAt = new Date(start.getTime() + parsed.endMin * 60_000)
-
-    if (endsAt.getTime() > now) continue
+    const close = autoCloseOf(record.day, record.inAt, parsed, timeZone)
+    if (close.due.getTime() > now) continue
 
     await Attendance.updateOne(
       { _id: record._id, outAt: { $exists: false } },
-      { $set: { outAt: endsAt, outSource: "auto" } }
+      { $set: { outAt: close.outAt, outSource: "auto" } }
     )
   }
 }

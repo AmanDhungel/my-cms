@@ -141,6 +141,92 @@ export function dayRangeInZone(dayKey: string, zone: string) {
   return { start, end }
 }
 
+/**
+ * The instant a wall-clock time on a day falls at in `zone` — `minutes` past
+ * that day's midnight, which may run past 24h into the next day. Solved the
+ * same way as `dayRangeInZone`, so a DST day still lands on the right hour.
+ */
+export function instantInZone(dayKey: string, minutes: number, zone: string) {
+  const [year, month, day] = dayKey.split("-").map(Number)
+  const wallClock = Date.UTC(year, month - 1, day, 0, minutes, 0, 0)
+
+  let at = new Date(wallClock - offsetMsAt(new Date(wallClock), zone))
+  at = new Date(wallClock - offsetMsAt(at, zone))
+  return at
+}
+
+/**
+ * When a day's shift starts and ends. One that ends at or before its start
+ * (22:00–06:00) ends on the next calendar day — the day it belongs to is
+ * still the one it started on.
+ */
+export function shiftWindow(
+  dayKey: string,
+  shift: { startMin: number; endMin: number },
+  zone: string
+) {
+  const overnight = shift.endMin <= shift.startMin
+  return {
+    start: instantInZone(dayKey, shift.startMin, zone),
+    end: instantInZone(dayKey, shift.endMin + (overnight ? 24 * 60 : 0), zone),
+  }
+}
+
+/**
+ * When a day left open is closed automatically (`due`), and the departure it
+ * is given (`outAt`).
+ *
+ * Normally both are the shift's end — the next morning for one that runs past
+ * midnight. A day opened after its shift had already ended is closed at its
+ * own arrival once that calendar day is over: zero hours rather than a
+ * departure before the arrival, and never while they may still be working.
+ */
+export function autoCloseOf(
+  dayKey: string,
+  inAt: Date,
+  shift: { startMin: number; endMin: number },
+  zone: string
+) {
+  const { end } = shiftWindow(dayKey, shift, zone)
+  if (inAt.getTime() <= end.getTime()) return { outAt: end, due: end }
+
+  const dayOver = dayRangeInZone(dayKey, zone).end
+  return {
+    outAt: inAt,
+    due: new Date(Math.max(dayOver.getTime(), inAt.getTime())),
+  }
+}
+
+/** Day keys are plain calendar dates, so UTC arithmetic can't drift them. */
+export function addDaysToKey(dayKey: string, delta: number) {
+  const [year, month, day] = dayKey.split("-").map(Number)
+  return new Date(Date.UTC(year, month - 1, day + delta)).toISOString().slice(0, 10)
+}
+
+/**
+ * A report's "from" / "to" filter, read in the workspace's zone. A bare
+ * "YYYY-MM-DD" means that whole calendar day where the business is — not UTC
+ * midnight, and not the server's own idea of the end of the day. Anything
+ * else that parses as a date is taken as the instant it names.
+ */
+export function rangeBoundInZone(
+  value: string | null | undefined,
+  edge: "start" | "end",
+  zone: string
+) {
+  if (!value) return null
+
+  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+    const { start, end } = dayRangeInZone(value, zone)
+    if (Number.isNaN(start.getTime())) return null
+    // The last millisecond of the day, so `$lte` keeps meaning "on or before".
+    return edge === "start" ? start : new Date(end.getTime() - 1)
+  }
+
+  const parsed = Date.parse(value)
+  return Number.isNaN(parsed) ? null : new Date(parsed)
+}
+
 /** "8 min" / "1h 05m" — lateness reads badly as a raw minute count. */
 export function formatMinutes(total: number) {
   if (total < 60) return `${total} min`

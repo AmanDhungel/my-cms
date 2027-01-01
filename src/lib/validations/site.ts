@@ -3,7 +3,7 @@ import { z } from "zod"
 import { isSafeHttpUrl, UNSAFE_URL_MESSAGE } from "@/lib/security/safe-url"
 import { safeUrl } from "@/lib/security/safe-url-schema"
 import { LIMITS, isKnownTemplate } from "@/lib/site-templates"
-import { RESERVED_SLUGS, SLUG_PATTERN } from "@/lib/tenancy"
+import { RESERVED_SLUGS, SLUG_PATTERN, isPunycodeLike } from "@/lib/tenancy"
 
 /**
  * An optional line of text.
@@ -48,6 +48,9 @@ export const slugSchema = z
   )
   .refine((value) => !RESERVED_SLUGS.has(value), {
     message: "That address is kept for the platform. Pick another.",
+  })
+  .refine((value) => !isPunycodeLike(value), {
+    message: "An address can't have two hyphens after its first two characters",
   })
 
 /**

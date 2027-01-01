@@ -3,8 +3,14 @@ import type { NextRequest } from "next/server"
 import { logActivity } from "@/lib/activity"
 import { handleApiError, HttpError, ok, readJson } from "@/lib/api-response"
 import { notifyUser } from "@/lib/notify"
-import { findQuoteByToken, toPublicQuote } from "@/lib/quote-review"
+import {
+  MAX_QUOTE_REMARKS,
+  findQuoteByToken,
+  reviewRefusal,
+  toPublicQuote,
+} from "@/lib/quote-review"
 import { clientReviewSchema } from "@/lib/validations/review"
+import { Bill, hashQuoteToken } from "@/models/bill"
 import { Business } from "@/models/business"
 
 export const runtime = "nodejs"
@@ -26,7 +32,7 @@ export async function GET(
     const found = await findQuoteByToken(token)
     if (!found) throw new HttpError(404, "This link is no longer good")
 
-    return ok({ quote: toPublicQuote(found.bill, found.businessName) })
+    return ok({ quote: toPublicQuote(found.bill, found.businessName, found.timeZone) })
   } catch (error) {
     return handleApiError(error)
   }
@@ -50,34 +56,65 @@ export async function POST(
     const found = await findQuoteByToken(token)
     if (!found) throw new HttpError(404, "This link is no longer good")
 
-    const { bill } = found
-    const author = values.clientName || bill.customer.name || "The client"
+    const author = values.clientName || found.bill.customer.name || "The client"
 
-    // A remark about a line has to be about a line that exists.
-    if (
-      values.lineIndex !== undefined &&
-      values.lineIndex >= bill.lines.length
-    ) {
-      throw new HttpError(400, "That line isn't on this quotation")
+    const refusal = reviewRefusal(
+      {
+        status: found.bill.review?.status ?? "pending",
+        remarks: found.bill.review?.remarks?.length ?? 0,
+        lines: found.bill.lines.length,
+      },
+      values
+    )
+    if (refusal) throw new HttpError(refusal.status, refusal.message)
+
+    /*
+     * One atomic write, carrying the same conditions as the check above —
+     * still this link, still a live quotation, still room for a remark, not
+     * the same decision again — so two answers racing can't get past them.
+     */
+    const now = new Date()
+    const filter: Record<string, unknown> = {
+      _id: found.bill._id,
+      "review.tokenHash": hashQuoteToken(token),
+      "review.revokedAt": null,
+      payment: "quotation",
+      status: "issued",
     }
-
+    const set: Record<string, unknown> = {}
     if (values.remark) {
-      bill.review?.remarks?.push({
-        lineIndex: values.lineIndex,
-        text: values.remark,
-        author,
-        fromClient: true,
-        at: new Date(),
-      } as never)
+      filter[`review.remarks.${MAX_QUOTE_REMARKS - 1}`] = { $exists: false }
     }
-
     if (values.decision) {
-      bill.set("review.status", values.decision)
-      bill.set("review.decidedAt", new Date())
+      if (!values.remark) filter["review.status"] = { $ne: values.decision }
+      set["review.status"] = values.decision
+      set["review.decidedAt"] = now
     }
-    if (values.clientName) bill.set("review.clientName", values.clientName)
+    if (values.clientName) set["review.clientName"] = values.clientName
 
-    await bill.save()
+    const bill = await Bill.findOneAndUpdate(
+      filter,
+      {
+        ...(Object.keys(set).length > 0 ? { $set: set } : {}),
+        ...(values.remark
+          ? {
+              $push: {
+                "review.remarks": {
+                  lineIndex: values.lineIndex,
+                  text: values.remark,
+                  author,
+                  fromClient: true,
+                  at: now,
+                },
+              },
+            }
+          : {}),
+      },
+      { returnDocument: "after", runValidators: true }
+    )
+    if (!bill) {
+      throw new HttpError(409, "That didn't go through. Reload the page and try again.")
+    }
 
     /*
      * The owner hears about it.
@@ -124,7 +161,7 @@ export async function POST(
       href: `/dashboard/sales/${String(bill._id)}`,
     })
 
-    return ok({ quote: toPublicQuote(bill, found.businessName) })
+    return ok({ quote: toPublicQuote(bill, found.businessName, found.timeZone) })
   } catch (error) {
     return handleApiError(error)
   }

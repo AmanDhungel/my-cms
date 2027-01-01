@@ -11,7 +11,7 @@ import { bearerToken, hasBearer, verifyAccessToken } from "@/lib/auth/mobile-tok
 import { clientIp } from "@/lib/security/client-ip"
 import { limitBy, tooManyMessage } from "@/lib/security/rate-limit"
 import { CROSS_ORIGIN_MESSAGE, isMutating, isSameOrigin } from "@/lib/security/same-origin"
-import { tenantFromHost } from "@/lib/tenancy"
+import { SITE_REWRITE_HEADER, tenantFromHost } from "@/lib/tenancy"
 
 /**
  * In front of every page and most API routes, in this order:
@@ -23,7 +23,10 @@ import { tenantFromHost } from "@/lib/tenancy"
  * 2. Tenancy: a request arriving at `balaju.localhost:3000` is a visitor
  *    looking at that workspace's public site, not anyone using EMS. It is
  *    rewritten onto `/sites/balaju`; the address bar keeps saying the
- *    subdomain. A tenant host has no API: /api there answers 404.
+ *    subdomain. A tenant host has no API: /api there answers 404. The
+ *    rewrite carries SITE_REWRITE_HEADER, which is stripped from every
+ *    incoming request, and /sites/* answers 404 without it — so a tenant's
+ *    page can't be opened on the platform's own host.
  * 3. The edge-safe half of the Auth.js config, which gates /dashboard,
  *    /admin and /choose on the platform's own host.
  *
@@ -156,7 +159,12 @@ export default async function proxy(
   // session — per user for a Bearer request, so app users sharing a mobile
   // network's IP don't share a budget.
   const publicPage =
-    Boolean(slug) || path.startsWith("/quote/") || path.startsWith("/api/quote/")
+    Boolean(slug) ||
+    path.startsWith("/quote/") ||
+    path.startsWith("/api/quote/") ||
+    // A password reset link, and the write that spends it.
+    path.startsWith("/reset/") ||
+    path.startsWith("/api/password-resets/")
   if (publicPage || (isApi && isMutating(request.method))) {
     const result = publicPage
       ? await limitBy("publicPage", clientIp(request.headers))
@@ -178,6 +186,9 @@ export default async function proxy(
   const requestHeaders = new Headers(request.headers)
   requestHeaders.set("x-nonce", nonce)
   requestHeaders.set("Content-Security-Policy", csp)
+  // Only this proxy may say a request came through a tenant host: whatever
+  // a client sent under that name is dropped before anything reads it.
+  requestHeaders.delete(SITE_REWRITE_HEADER)
 
   if (slug) {
     const url = request.nextUrl.clone()
@@ -192,6 +203,7 @@ export default async function proxy(
 
     // Everything else on this host is the site itself.
     url.pathname = `/sites/${slug}${url.pathname === "/" ? "" : url.pathname}`
+    requestHeaders.set(SITE_REWRITE_HEADER, slug)
     return withSecurity(
       NextResponse.rewrite(url, { request: { headers: requestHeaders } }),
       csp

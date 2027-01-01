@@ -71,3 +71,29 @@ export function safeCallbackPath(value: unknown, fallback = "/dashboard"): strin
 
 export const UNSAFE_URL_MESSAGE = "Use a web address starting with https://"
 
+
+/**
+ * Where to go after signing in, from a `callbackUrl` that may be absolute:
+ * the sign-in gate sends the whole address the visitor was turned away
+ * from. An absolute URL counts only on `host` itself and is reduced to its
+ * path; anything else goes through safeCallbackPath. Null when there is
+ * nowhere safe (or worth) going back to — the login page itself included.
+ */
+export function returnPath(value: unknown, host: string | null | undefined): string | null {
+  if (typeof value !== "string" || !value.trim()) return null
+  let path = value.trim()
+  if (/^https?:\/\//i.test(path)) {
+    try {
+      const url = new URL(path)
+      if (!host || url.host.toLowerCase() !== host.toLowerCase()) return null
+      path = `${url.pathname}${url.search}${url.hash}`
+    } catch {
+      return null
+    }
+  }
+  const safe = safeCallbackPath(path, "")
+  if (!safe || safe === "/login" || safe.startsWith("/login?") || safe.startsWith("/login/")) {
+    return null
+  }
+  return safe
+}

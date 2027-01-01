@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { describe, it } from "node:test"
 
-import { buildAccountStatement } from "@/lib/account-statement"
+import { buildAccountStatement, runBackFrom } from "@/lib/account-statement"
 import { daybookTotals, daybookType, sortDaybook } from "@/lib/daybook"
 
 describe("day book", () => {
@@ -58,5 +58,13 @@ describe("account statement", () => {
     assert.equal(s.opening, 150000)
     assert.deepEqual(s.rows.map((row) => row.id), ["2", "3"])
     assert.equal(s.closing, 130000)
+  })
+
+  it("works the newest rows' balances back from the closing one", () => {
+    const full = buildAccountStatement(100000, moves)
+    // Only the last two sent: same running balances, and what stood before them.
+    const back = runBackFrom(full.closing, moves.slice(1))
+    assert.deepEqual(back.rows.map((row) => row.running), [129990, 130000])
+    assert.equal(back.opening, 150000)
   })
 })

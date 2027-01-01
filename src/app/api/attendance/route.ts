@@ -17,7 +17,7 @@ import {
   placeAgainstOffice,
   type ShiftPlacement,
 } from "@/lib/office"
-import { dayKeyInZone } from "@/lib/time"
+import { addDaysToKey, dayKeyInZone } from "@/lib/time"
 import { shiftOn, weekFor } from "@/lib/week-server"
 import { attendanceActionSchema } from "@/lib/validations/work"
 import { getWorkspace } from "@/lib/workspace"
@@ -25,6 +25,12 @@ import { Attendance, toAttendanceDTO } from "@/models/attendance"
 import { User } from "@/models/user"
 
 export const runtime = "nodejs"
+
+/**
+ * How long after yesterday's start an End shift may still close it. Long
+ * enough for a late or overnight shift; past it, the press is today's.
+ */
+const MAX_SHIFT_MS = 20 * 60 * 60 * 1000
 
 /** A month of attendance. Employees can only ever read their own. */
 export async function GET(request: NextRequest) {
@@ -55,9 +61,12 @@ export async function GET(request: NextRequest) {
     // ended doesn't sit open forever.
     const owner = await User.findById(userId).select("shift week")
     await autoCloseFinishedShifts({
+      businessId: business._id,
       userId,
       fallbackShift: owner?.shift,
       timeZone: business.timeZone,
+      // The month on screen, even when it is older than the recent window.
+      also: { from: `${month}-01`, to: `${month}-31` },
     })
 
     // This workspace's rows only: someone who joined from another one
@@ -141,18 +150,41 @@ export async function POST(request: Request) {
 
     const at = new Date()
     const day = dayKeyInZone(at, business.timeZone)
-    const existing = await Attendance.findOne({ user: viewer.id, day })
+    const existing = await Attendance.findOne({
+      business: business._id,
+      user: viewer.id,
+      day,
+    })
 
     // Both guards make a repeated submit a no-op error rather than a
     // second record.
     if (action === "start" && existing?.inSource === "manual") {
       throw new HttpError(409, "Your shift is already started")
     }
+
+    // The day being ended: today's — or, when today hasn't been opened, a
+    // shift that started yesterday and ran past midnight. Ending that one on
+    // a fresh, empty row is what used to invent a day with no arrival.
+    let closing = existing?.inAt ? existing : null
     if (action === "end") {
-      if (!existing?.inAt) {
+      if (!closing) {
+        const yesterday = await Attendance.findOne({
+          business: business._id,
+          user: viewer.id,
+          day: addDaysToKey(day, -1),
+        })
+        if (
+          yesterday?.inAt &&
+          yesterday.outSource !== "manual" &&
+          at.getTime() - yesterday.inAt.getTime() <= MAX_SHIFT_MS
+        ) {
+          closing = yesterday
+        }
+      }
+      if (!closing) {
         throw new HttpError(409, "Start your shift before ending it")
       }
-      if (existing.outSource === "manual") {
+      if (closing.outSource === "manual") {
         throw new HttpError(409, "Your shift is already ended")
       }
     }
@@ -185,8 +217,7 @@ export async function POST(request: Request) {
             userId: viewer.id,
             at,
             source: "manual",
-            shift: shiftOn(day, me, business),
-            timeZone: business.timeZone,
+            day: closing?.day ?? day,
             place:
               place && values.lat !== undefined && values.lng !== undefined
                 ? {
@@ -198,6 +229,9 @@ export async function POST(request: Request) {
                   }
                 : undefined,
           })
+
+    // Checked above, so only a row deleted mid-request can leave this empty.
+    if (!record) throw new HttpError(409, "Start your shift before ending it")
 
     await logActivity({
       businessId: business._id,
